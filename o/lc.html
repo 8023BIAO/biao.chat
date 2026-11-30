@@ -398,7 +398,7 @@ html[data-theme="dark"] #pane-plan .input-field input:focus,html[data-theme="dar
 <!-- ================= 顶部标题栏 ================= -->
 <header class="app-header">
   <h1 class="app-title">卷纸计算</h1>
-  <a class="gh-link" href="https://github.com/8023BIAO/biao-lc/blob/main/o/lc.html" target="_blank" rel="noopener" aria-label="查看本页源码" title="查看本页源码"><svg viewBox="0 0 16 16" width="18" height="18" aria-hidden="true"><path fill="currentColor" d="M8 0C3.58 0 0 3.58 0 8c0 3.54 2.29 6.53 5.47 7.59.4.07.55-.17.55-.38 0-.19-.01-.82-.01-1.49-2.01.37-2.53-.49-2.69-.94-.09-.23-.48-.94-.82-1.13-.28-.15-.68-.52-.01-.53.63-.01 1.08.58 1.23.82.72 1.21 1.87.87 2.33.66.07-.52.28-.87.51-1.07-1.78-.2-3.64-.89-3.64-3.95 0-.87.31-1.59.82-2.15-.08-.2-.36-1.02.08-2.12 0 0 .67-.21 2.2.82.64-.18 1.32-.27 2-.27s1.36.09 2 .27c1.53-1.04 2.2-.82 2.2-.82.44 1.1.16 1.92.08 2.12.51.56.82 1.27.82 2.15 0 3.07-1.87 3.75-3.65 3.95.29.25.54.73.54 1.48 0 1.07-.01 1.93-.01 2.2 0 .21.15.46.55.38A8.01 8.01 0 0 0 16 8c0-4.42-3.58-8-8-8z"/></svg></a>
+  <a class="gh-link" href="https://github.com/8023BIAO/biao.chat/blob/main/o/lc.html" target="_blank" rel="noopener" aria-label="查看本页源码" title="查看本页源码"><svg viewBox="0 0 16 16" width="18" height="18" aria-hidden="true"><path fill="currentColor" d="M8 0C3.58 0 0 3.58 0 8c0 3.54 2.29 6.53 5.47 7.59.4.07.55-.17.55-.38 0-.19-.01-.82-.01-1.49-2.01.37-2.53-.49-2.69-.94-.09-.23-.48-.94-.82-1.13-.28-.15-.68-.52-.01-.53.63-.01 1.08.58 1.23.82.72 1.21 1.87.87 2.33.66.07-.52.28-.87.51-1.07-1.78-.2-3.64-.89-3.64-3.95 0-.87.31-1.59.82-2.15-.08-.2-.36-1.02.08-2.12 0 0 .67-.21 2.2.82.64-.18 1.32-.27 2-.27s1.36.09 2 .27c1.53-1.04 2.2-.82 2.2-.82.44 1.1.16 1.92.08 2.12.51.56.82 1.27.82 2.15 0 3.07-1.87 3.75-3.65 3.95.29.25.54.73.54 1.48 0 1.07-.01 1.93-.01 2.2 0 .21.15.46.55.38A8.01 8.01 0 0 0 16 8c0-4.42-3.58-8-8-8z"/></svg></a>
   <button type="button" class="btn-ghost theme-toggle" id="themeBtn" aria-pressed="false" aria-label="切换主题">◐ 深色</button>
 </header>
 
@@ -567,7 +567,7 @@ html[data-theme="dark"] #pane-plan .input-field input:focus,html[data-theme="dar
       </div>
     </section>
 
-  <div id="spCandModal" class="modal-mask" hidden><div class="modal-box"><div class="modal-head"><b id="spCandTitle">候选方案</b><button type="button" class="sub-btn" id="spCandClose">关闭</button></div><div class="modal-body" id="spCandBody"></div></div></div>
+  <div id="spCandModal" class="modal-mask" hidden role="dialog" aria-modal="true" aria-labelledby="spCandTitle"><div class="modal-box" tabindex="-1"><div class="modal-head"><b id="spCandTitle">候选方案</b><button type="button" class="sub-btn" id="spCandClose" aria-label="关闭候选方案弹窗">关闭</button></div><div class="modal-body" id="spCandBody"></div></div></div>
   </section>
 
   <!-- ============================================================
@@ -828,7 +828,7 @@ html[data-theme="dark"] #pane-plan .input-field input:focus,html[data-theme="dar
      JS ① 构建信息（构建脚本注入）
      ============================================================ -->
 <script>
-window.V3_BUILD = {"name":"排刀工具","version":"3.0.0","built":"2026-11-30","calcMd5":"782f3df6b79245bfd1b61195803d20d0","planMd5":"8b517e80985cebe7422868e211eb99bc","planSize":339874};
+window.V3_BUILD = {"name":"排刀工具","version":"3.0.0","built":"2026-11-30","calcMd5":"782f3df6b79245bfd1b61195803d20d0","planMd5":"658b029015c677df9bd8211f6b0c2635","planSize":346911};
 </script>
 
 <!-- ============================================================
@@ -1063,9 +1063,9 @@ window.V3_BUILD = {"name":"排刀工具","version":"3.0.0","built":"2026-11-30",
             valid = false;
             return;
           }
-          if (dia > D_oldCore) {
-            totalArea += ((Math.PI * Math.pow(dia / 2, 2)) - (Math.PI * Math.pow(D_oldCore / 2, 2))) * count;
-          }
+          // 任一分项无效（直径不大于原筒芯）则整条算式无效，不得静默跳过
+          if (!(dia > D_oldCore)) { valid = false; return; }
+          totalArea += ((Math.PI * Math.pow(dia / 2, 2)) - (Math.PI * Math.pow(D_oldCore / 2, 2))) * count;
         });
         if (!valid || !Number.isFinite(totalArea) || totalArea <= 0) { setOut('—', '—'); return; }
         const areaFinal = totalArea + (Math.PI * Math.pow(D_newCore / 2, 2));
@@ -1901,6 +1901,10 @@ window.V3_BUILD = {"name":"排刀工具","version":"3.0.0","built":"2026-11-30",
       Shell.setStatus($('mergeStatus'), 'error', '输入错误', '新筒芯外径不能为负。');
       return;
     }
+    if ($('mergedDiameterResult').textContent === '—') {
+      Shell.setStatus($('mergeStatus'), 'error', '输入错误', '算式含无效项：每个直径必须大于原筒芯外径，轴数必须是 ≥1 的整数。');
+      return;
+    }
     var notes = '';
     if (oldC === '') notes += '原筒芯外径留空＝按默认 100mm 计算。';
     if (newC === '') notes += '新筒芯外径留空＝沿用原筒芯。';
@@ -2120,6 +2124,32 @@ const LIMITS = {
   MAX_SPLIT_DEFAULT: 5,
 };
 
+/* ---------------- P0：严格数字解析（禁止 parseFloat 静默截断/修正） ----------------
+ * strictNum：整串匹配「可选负号 + 数字 + 最多一个小数点」；空串/纯空格 = 空（null）。
+ *   - 拒绝：科学计数法（1e3）、尾随单位/字母（44mm、5kg）、多余小数点（41..5、5.）、
+ *           前后多余符号（如 +5、5+）、NaN/Infinity 等 → 抛错（字段名 + 非法 token）。
+ *   - 负数由各字段自己的业务校验处理（如飞边单独不允许负数）。
+ * strictInt：在 strictNum 基础上要求整数（条数/饼数等）。
+ * ------------------------------------------------------------------------ */
+function strictNum(raw, label) {
+  if (raw === null || raw === undefined) return null;
+  const s = String(raw).trim();
+  if (s === '') return null;
+  if (!/^-?\d+(?:\.\d+)?$/.test(s)) {
+    throw new Error((label || '该字段') + '「' + s + '」不是合法数字（只允许数字与最多一个小数点；不能带单位、字母或科学计数法）');
+  }
+  return Number(s);
+}
+function strictInt(raw, label, msg) {
+  const v = strictNum(raw, label);
+  if (v === null) return null;
+  if (!Number.isInteger(v)) {
+    const tok = String(raw === null || raw === undefined ? '' : raw).trim();
+    throw new Error((msg || ((label || '该字段') + '要填整数')) + '（当前「' + tok + '」）');
+  }
+  return v;
+}
+
 /* ---------------- 文本解析三件套（与旧版同正则、同报错） ---------------- */
 
 /** 规格宽 / 重量 / 可搭规格：逗号类分隔，不支持星号 */
@@ -2134,8 +2164,9 @@ function parseList(str, label) {
       throw new Error('星号重复只支持母卷宽/母卷重字段（如 2000*3）；' + label +
         '不支持星号，请直接逐项写出（如 61,61）——出错项「' + p + '」');
     }
-    const v = parseFloat(p);
-    if (!Number.isFinite(v)) throw new Error(label + '里「' + p + '」不是数字（请检查是否多写符号/空格）');
+    // P0：严格整串解析（禁止 parseFloat('44mm')→44、'41..5'→41 之类静默截断）
+    const v = strictNum(p, label);
+    if (v === null) throw new Error(label + '里「' + p + '」不是数字（请检查是否多写符号/空格）');
     out.push(v);
   }
   return out;
@@ -2157,9 +2188,10 @@ function parseRepeatList(str, label) {
       const p = seg.trim();
       if (p === '') continue;
       const m = p.match(/^(\d+(?:\.\d+)?)(?:[*×xX](.+))?$/);
-      if (!m) throw new Error(label + '里「' + p + '」格式不对（应如 2000 或 2000*3）');
-      const v = parseFloat(m[1]);
-      if (!Number.isFinite(v)) throw new Error(label + '里「' + p + '」不是数字');
+      if (!m) throw new Error(label + '里「' + p + '」格式不对（应如 2000 或 2000*3，数字不能带单位/字母）');
+      // P0：严格整串解析（$ 已锁定整串，这里再走一次统一严格校验，防将来正则放宽）
+      const v = strictNum(m[1], label);
+      if (v === null) throw new Error(label + '里「' + p + '」不是数字');
       if (m[2] === undefined) {
         out.push(v);
       } else {
@@ -2186,9 +2218,11 @@ function parseCorrections(str) {
     for (const seg of norm.split(/\s+/)) {
       const p = seg.trim();
       if (p === '') continue;
-      const m = p.match(/^([\d.]+)[:：=](\d+)$/);
-      if (!m) throw new Error('人工修正「' + p + '」格式不对（应如 41:28）');
-      const s = parseFloat(m[1]);
+      // P0：严格格式（旧 [\d.]+ 会把 41..5 截成 41）——规格/条数都必须是绝对整数或小数
+      const m = p.match(/^(\d+(?:\.\d+)?)[:：=](\d+)$/);
+      if (!m) throw new Error('人工修正「' + p + '」格式不对（应如 41:28；数字不能带单位/多余小数点）');
+      const s = Number(m[1]);
+      if (!Number.isFinite(s)) throw new Error('人工修正「' + p + '」里的规格不是合法数字');
       map[s] = parseInt(m[2], 10);
       if (order.indexOf(s) < 0) order.push(s);
     }
@@ -2214,11 +2248,21 @@ function makeTrimPolicy(trimStr, specMinW) {
     throw new Error('飞边不能是负数（要区间请写 2~10、0-10，不要以负号开头）');
   }
   if (s === '') return policy;
-
+  // P0：严格格式守卫（旧逻辑 parseFloat('2~10mm')→2 / '41..5'→41 会静默截断）
+  if (!/^[0-9.~～\-—－,，、\s]+$/.test(s)) {
+    const bad = s.match(/[^0-9.~～\-—－,，、\s]/);
+    throw new Error('飞边「' + s + '」含非法字符「' + (bad ? bad[0] : '') + '」（只允许数字与区间符号，如 2~10、0-10）');
+  }
+  if (/[~～\-—－,，、]\s*[-−]/.test(s)) throw new Error('飞边区间不能含负数（你填的是「' + s + '」）');
+  if (/^[~～\-—－,，、]/.test(s) || /[~～\-—－,，、]\s*$/.test(s)) {
+    throw new Error('飞边区间符号位置不对（如 2~10、0-10；不能以 ~ 或 - 开头/结尾）');
+  }
   const parts = s.split(/[\s~～\-—－,，、]+/).filter(Boolean);
+  if (parts.length > 2) throw new Error('飞边区间只能写两个数，如 2~10、0~4、0-10');
+  const trimNums = parts.map((p) => strictNum(p, '飞边'));
   if (parts.length === 2) {
-    const a = parseFloat(parts[0]);
-    const b = parseFloat(parts[1]);
+    const a = trimNums[0];
+    const b = trimNums[1];
     if (!Number.isFinite(a) || !Number.isFinite(b) || a < 0 || b < 0) {
       throw new Error('飞边区间要填两个正数，如 2~10、0~4、0-10');
     }
@@ -2236,7 +2280,7 @@ function makeTrimPolicy(trimStr, specMinW) {
     return policy;
   }
   if (parts.length === 1) {
-    const T = parseFloat(parts[0]);
+    const T = trimNums[0];
     if (!Number.isFinite(T) || T < 0) throw new Error('飞边要填 0 或正数（留空＝2~10；填 0＝不留边）');
     if (T > 0 && T < LIMITS.TRIM_HARD_MIN) {
       throw new Error('单个飞边数要填 0（不留边）或 ≥2；要小飞边请用区间，如 0~4');
@@ -2264,8 +2308,10 @@ function makeTrimPolicy(trimStr, specMinW) {
 function readNumberField(el, opt) {
   const raw = el && el.value !== undefined && el.value !== null ? String(el.value).trim() : '';
   if (raw === '') { return opt.dflt; }
-  const v = parseFloat(raw);
-  if (!Number.isFinite(v) || v < opt.min || v > opt.max) throw new Error(opt.msg);
+  // P0：严格整串数字（带单位/字母/科学计数法一律报错，不静默 parseFloat 截断）
+  const v = strictNum(raw, opt.label || '该字段');
+  if (v === null) return opt.dflt;
+  if (v < opt.min || v > opt.max) throw new Error(opt.msg);
   return v;
 }
 
@@ -2290,9 +2336,9 @@ function readInputs(getEl) {
   const capRaw = val('spMachine').trim();
   let capOverride = LIMITS.CAP_DEFAULT;
   if (capRaw !== '') {
-    if (!/^\d+$/.test(capRaw)) throw new Error('条数上限要填整数（按机台实际条数，如 22）');
-    const capNum = parseInt(capRaw, 10);
-    if (!Number.isFinite(capNum) || capNum < 1) {
+    // P0：严格整数（'22mm'/'1e3'/'22.5' 一律报错，不静默截断/取整）
+    const capNum = strictInt(capRaw, '条数上限', '条数上限要填整数（按机台实际条数，如 22）');
+    if (capNum === null || capNum < 1) {
       throw new Error('条数上限至少为 1（默认 22）；当前填的是 ' + capNum + '，无法排刀');
     }
     capOverride = capNum;
@@ -2300,11 +2346,11 @@ function readInputs(getEl) {
 
   const maxStripW = readNumberField($('spSegMaxW'), {
     dflt: LIMITS.MAX_STRIP_W_DEFAULT, min: LIMITS.MAX_STRIP_W_MIN, max: LIMITS.MAX_STRIP_W_MAX,
-    msg: '分段最大宽度要填 ≥100 的数字（mm，默认 1600；不限制上限）',
+    label: '分段最大宽', msg: '分段最大宽度要填 ≥100 的数字（mm，默认 1600；不限制上限）',
   });
   const stackH = readNumberField($('spStackH'), {
     dflt: LIMITS.STACK_H_DEFAULT, min: LIMITS.STACK_H_MIN, max: LIMITS.STACK_H_MAX,
-    msg: '分栋叠高要填 ≥100 的数字（mm，默认 1600；不限制上限）',
+    label: '分栋叠高', msg: '分栋叠高要填 ≥100 的数字（mm，默认 1600；不限制上限）',
   });
 
   const specMinW = specs.length ? Math.min.apply(null, specs) : 0;
@@ -2333,35 +2379,42 @@ function readInputs(getEl) {
   // 米数回仓：最少回仓长度百分比（回仓部分 ≥ 该比例）
   const meterMinPct = (() => {
     const el = $('spMeterMinPct');
-    const v = el ? parseFloat(el.value) : NaN;
-    return Number.isFinite(v) ? Math.max(1, Math.min(99, v)) : 45;
+    const raw = el && el.value !== undefined && el.value !== null ? String(el.value).trim() : '';
+    // P0：严格数字（'45%'/'1e3' 报错）；范围仍按原业务夹取 [1,99]
+    const v = strictNum(raw, '米数回仓：最少回仓长度(%)');
+    return v === null ? 45 : Math.max(1, Math.min(99, v));
   })();
   // 每条饼数（通用设置，默认 2 饼/条）
   const piesPerCut = (() => {
     const el = $('spPiesPerCut');
-    const v = el ? parseFloat(el.value) : NaN;
-    return Number.isFinite(v) ? Math.max(1, Math.round(v)) : 2;
+    const raw = el && el.value !== undefined && el.value !== null ? String(el.value).trim() : '';
+    // P0：严格整数（'2.5' 不再静默 round 成 3；'2饼' 报错）
+    const v = strictInt(raw, '每条饼数', '每条饼数要填整数（默认 2，如 2）');
+    return v === null ? 2 : Math.max(1, v);
   })();
   const minReturnW = (() => {
     const el = $('spMinRetW');
-    const v = el ? parseFloat(el.value) : NaN;
-    return Number.isFinite(v) ? Math.max(1, Math.min(2000, v)) : 300;
+    const raw = el && el.value !== undefined && el.value !== null ? String(el.value).trim() : '';
+    // P0：严格数字（'300mm' 报错）；范围仍按原业务夹取 [1,2000]
+    const v = strictNum(raw, '最小回仓宽');
+    return v === null ? 300 : Math.max(1, Math.min(2000, v));
   })();
   // 评分权重（两维度评分：重量/时间两维度，默认值 + 可自定义；留空即默认）
-  const scoreNum = (id, dflt, msg) => readNumberField($(id), { dflt, min: 0, max: 1e6, msg });
+  const scoreNum = (id, dflt, msg, label) => readNumberField($(id), { dflt, min: 0, max: 1e6, msg, label });
   const scoreCfg = {
-    alpha: scoreNum('spScoreA', SCORE.DEF_ALPHA, '少交权重 α 要填 ≥0 的数字（默认 1）'),
-    beta: scoreNum('spScoreB', SCORE.DEF_BETA, '超交权重 β 要填 ≥0 的数字（默认 0.02）'),
-    gamma: scoreNum('spScoreC', SCORE.DEF_GAMMA, '飞边超界权重 γ 要填 ≥0 的数字（默认 0.05）'),
-    knife: scoreNum('spScoreKnife', SCORE.DEF_KNIFE, '调刀权重要填 ≥0 的数字（默认 30）'),
-    seg: scoreNum('spScoreSeg', SCORE.DEF_SEG, '多一段权重要填 ≥0 的数字（默认 200）'),
+    alpha: scoreNum('spScoreA', SCORE.DEF_ALPHA, '少交权重 α 要填 ≥0 的数字（默认 1）', '少交权重 α'),
+    beta: scoreNum('spScoreB', SCORE.DEF_BETA, '超交权重 β 要填 ≥0 的数字（默认 0.02）', '超交权重 β'),
+    gamma: scoreNum('spScoreC', SCORE.DEF_GAMMA, '飞边超界权重 γ 要填 ≥0 的数字（默认 0.05）', '飞边超界权重 γ'),
+    knife: scoreNum('spScoreKnife', SCORE.DEF_KNIFE, '调刀权重要填 ≥0 的数字（默认 30）', '调刀权重'),
+    seg: scoreNum('spScoreSeg', SCORE.DEF_SEG, '多一段权重要填 ≥0 的数字（默认 200）', '多一段权重'),
     // 搭规格价值系数：0~1，默认 0.5（奖励 = 搭规格产出kg × 系数）
     addonValue: (() => {
       const el = $('spScoreAddon');
       const raw = el && el.value !== undefined && el.value !== null ? String(el.value).trim() : '';
       if (raw === '') return SCORE.DEF_ADDON_VALUE;
-      const v = parseFloat(raw);
-      if (!Number.isFinite(v) || v < 0 || v > 1) throw new Error('搭规格价值系数要填 0~1 的数字（默认 0.5）');
+      const v = strictNum(raw, '搭规格价值系数');
+      if (v === null) return SCORE.DEF_ADDON_VALUE;
+      if (v < 0 || v > 1) throw new Error('搭规格价值系数要填 0~1 的数字（默认 0.5）');
       return v;
     })(),
     // ε 留空 → 自动 max(订单总kg×0.001, 3)；这里先记原始输入（null = 自动）
@@ -2369,8 +2422,9 @@ function readInputs(getEl) {
       const el = $('spScoreEps');
       const raw = el && el.value !== undefined && el.value !== null ? String(el.value).trim() : '';
       if (raw === '') return null;
-      const v = parseFloat(raw);
-      if (!Number.isFinite(v) || v < 0) throw new Error('重量容差 ε 要填 ≥0 的数字（留空＝自动 max(订单总kg×0.001, 3)）');
+      const v = strictNum(raw, '重量容差 ε');
+      if (v === null) return null;
+      if (v < 0) throw new Error('重量容差 ε 要填 ≥0 的数字（留空＝自动 max(订单总kg×0.001, 3)）');
       return v;
     })(),
     // 自动 ε 的全单口径预算（束搜索里 orders 会按「已处理卷」缩放，不能用缩放后的订单算 ε）
@@ -7885,6 +7939,8 @@ const API = {
   NAME: '分条排刀（饼数法）',
   MILESTONE: PLAN.VERSION, // 单一来源：跟随规划层版本
   readInputs,
+  strictNum,
+  strictInt,
   parseList,
   parseRepeatList,
   parseCorrections,
@@ -7929,6 +7985,8 @@ const UI = {
   _saveTimer: null,
   _dirty: false,
   _lastCalcAt: 0,
+  _stale: false,          // P0：结果是否已过期（输入变化后为 true；导出/候选操作全部禁用）
+  _candReturnFocus: null, // P0：候选弹窗关闭后焦点回到触发元素
   _persistKey: 'sp2_inputs_v1',
   $(id) { return document.getElementById(id); },
   esc(s) {
@@ -7986,12 +8044,16 @@ const UI = {
 
   _calcNow() {
     this._lastCalcAt = Date.now();
-    const hint = document.getElementById('spCalcHint');
-    if (hint) hint.textContent = '';
+    // P0：计算开始先禁用导出（计算期间不允许导出旧结果）；计算成功后才恢复
+    this._enableExport(false);
+    this._stale = false;
     try {
       const inp = readInputs();
       const res = PLAN.plan(inp);
       if (!res || res.error) {
+        // P0：返回 error → 清掉旧结果、隐藏结果区、禁用导出（不能导出旧结果）
+        this._lastRes = null;
+        this._stale = false;
         this.setBar('无法计算：' + ((res && res.error) || '未知错误'), 'error');
         const out = this.$('spOutput');
         if (out) out.hidden = true;
@@ -7999,16 +8061,21 @@ const UI = {
         return;
       }
       this._lastRes = res;
+      this._stale = false;
       RENDER.all(res);
       this._enableExport(true);
       const msgs = (inp.inputWarnings || []).concat(res.planWarnings || []);
       if (msgs.length) this.setBar(msgs.join('；'), '');
       else this.setBar('', '');
     } catch (e) {
+      // P0：抛异常同样清旧结果 + 隐藏 + 禁用导出
+      this._lastRes = null;
+      this._stale = false;
       const msg = (e && e.message) ? e.message : String(e);
       this.setBar('无法计算：' + msg, 'error');
       const out = this.$('spOutput');
       if (out) out.hidden = true;
+      this._enableExport(false);
     }
   },
 
@@ -8068,28 +8135,57 @@ const UI = {
     sync();
   },
 
+  /** 候选弹窗显示（记录触发元素焦点，打开后焦点进入弹窗） */
+  _showCandModal(title, html) {
+    const t = this.$('spCandTitle');
+    const b = this.$('spCandBody');
+    const m = this.$('spCandModal');
+    if (t) t.textContent = title;
+    if (b) b.innerHTML = html;
+    if (!m) return;
+    const wasHidden = m.hidden;
+    m.hidden = false;
+    if (wasHidden) {
+      const ae = typeof document !== 'undefined' ? document.activeElement : null;
+      this._candReturnFocus = (ae && ae !== document.body) ? ae : null;
+      const box = m.querySelector ? m.querySelector('.modal-box') : null;
+      const closeBtn = this.$('spCandClose');
+      const target = box || closeBtn;
+      if (target && typeof target.focus === 'function') { try { target.focus(); } catch (e) { /* 忽略 */ } }
+    }
+  },
+
+  /** 关闭候选弹窗并把焦点还给触发元素 */
+  _hideCandModal() {
+    const m = this.$('spCandModal');
+    if (m) m.hidden = true;
+    const back = this._candReturnFocus;
+    this._candReturnFocus = null;
+    if (back && typeof back.focus === 'function') { try { back.focus(); } catch (e) { /* 忽略 */ } }
+  },
+
   /** ⑤ 其他候选方案：列表 ↔ 明细（同一个弹窗内切换，不做三级弹窗） */
   _bindCandPreview() {
-    const hide = () => { const m = document.getElementById('spCandModal'); if (m) m.hidden = true; };
-    const show = (title, html) => {
-      const t = document.getElementById('spCandTitle');
-      const b = document.getElementById('spCandBody');
-      const m = document.getElementById('spCandModal');
-      if (t) t.textContent = title;
-      if (b) b.innerHTML = html;
-      if (m) m.hidden = false;
-    };
+    const show = (title, html) => this._showCandModal(title, html);
     const showList = () => {
       const res = this._lastRes;
-      if (!res) return;
+      if (this._stale || !res) { this.setBar('结果已过期：请先点「计算排刀」重新计算', 'error'); return; }
       show('全部候选方案（共 ' + ((res.alternatives || []).length) + ' 个，按评分排序）', RENDER.candList(res));
     };
     document.addEventListener('click', (ev) => {
       const t = ev.target;
       const closest = (sel) => (t && t.closest ? t.closest(sel) : null);
-      if (closest('#spCandClose') || (t && t.id === 'spCandModal')) { ev.preventDefault(); hide(); return; }
+      if (closest('#spCandClose') || (t && t.id === 'spCandModal')) { ev.preventDefault(); this._hideCandModal(); return; }
       if (closest('#spCandBack')) { ev.preventDefault(); showList(); return; }
       if (closest('[data-alt-all]')) { ev.preventDefault(); showList(); return; }
+      // 结果过期/无结果时，候选操作一律禁止（不允许操作旧结果）
+      const isCandAction = closest('[data-alt]') || closest('[data-cand-copy]')
+        || closest('[data-cand-csv]') || closest('[data-cand-xlsx]');
+      if (isCandAction && (this._stale || !this._lastRes)) {
+        ev.preventDefault();
+        this.setBar('结果已过期：请先点「计算排刀」重新计算', 'error');
+        return;
+      }
       const cp = closest('[data-cand-copy]');
       if (cp) {
         ev.preventDefault();
@@ -8123,6 +8219,26 @@ const UI = {
           + RENDER.candDetail(this._lastRes, idx));
       }
     });
+    // Esc 关闭弹窗（焦点回到触发元素）
+    document.addEventListener('keydown', (ev) => {
+      const key = ev && (ev.key || ev.keyCode);
+      if (key !== 'Escape' && key !== 'Esc' && key !== 27) return;
+      const m = this.$('spCandModal');
+      if (m && !m.hidden) {
+        if (ev.preventDefault) ev.preventDefault();
+        this._hideCandModal();
+      }
+    });
+  },
+
+  /** P0：标记结果已过期 —— 顶部提示 + 禁用导出 + 关闭候选弹窗（不能导出/操作旧结果） */
+  _markStale() {
+    if (!this._lastCalcAt) return;         // 还没算过：不需要提示过期
+    this._stale = true;
+    this._enableExport(false);
+    const modal = this.$('spCandModal');
+    if (modal && !modal.hidden) this._hideCandModal();
+    this.setBar('参数已修改，请重新计算（当前结果已过期，不能导出）', 'error');
   },
 
   _bindPersist() {
@@ -8130,11 +8246,8 @@ const UI = {
       if (ev && ev.target && ev.target.closest && !ev.target.closest('#strip-plan-module')) return;
       if (this._saveTimer) clearTimeout(this._saveTimer);
       this._saveTimer = setTimeout(() => this.saveInputs(), 300);
-      // 旧版行为：参数改过就提示"点计算排刀更新结果"
-      if (this._lastCalcAt) {
-        const el = document.getElementById('spCalcHint');
-        if (el) el.textContent = '参数已改，点「计算排刀」更新结果';
-      }
+      // P0：任何会影响计算的输入变化 → 结果立即过期（提示 + 禁用导出/候选操作）
+      this._markStale();
     };
     document.addEventListener('input', onChange);
     document.addEventListener('change', onChange);
@@ -8153,25 +8266,26 @@ const UI = {
     this._bindCandPreview();
     this._bindSegToggle();
     this._bindReturnToggles();
+
     this.autoGrow();
     const btn = this.$('spCalcBtn');
     if (btn) btn.addEventListener('click', () => this.calc());
     const cc = this.$('spCopyCsv');
     if (cc) cc.addEventListener('click', async () => {
-      if (!this._lastRes) return;
+      if (this._stale || !this._lastRes) { this.setBar('结果已过期：请先点「计算排刀」重新计算', 'error'); return; }
       const ok = await EXPORT.copy(this._lastRes);
       this.setBar(ok ? 'CSV 已复制到剪贴板' : '复制失败：请改用「下载 CSV」', ok ? 'ok' : 'error');
     });
 
     const dx = this.$('spDownloadXlsx');
     if (dx) dx.addEventListener('click', () => {
-      if (!this._lastRes) return;
+      if (this._stale || !this._lastRes) { this.setBar('结果已过期：请先点「计算排刀」重新计算', 'error'); return; }
       const ok = XLSX.download(this._lastRes);
       this.setBar(ok ? 'XLSX 已开始下载' : 'XLSX 下载失败：请改用「复制 CSV」', ok ? 'ok' : 'error');
     });
     const dc = this.$('spDownloadCsv');
     if (dc) dc.addEventListener('click', () => {
-      if (!this._lastRes) return;
+      if (this._stale || !this._lastRes) { this.setBar('结果已过期：请先点「计算排刀」重新计算', 'error'); return; }
       const ok = EXPORT.download(this._lastRes);
       this.setBar(ok ? 'CSV 已开始下载' : '下载失败：请用「复制 CSV」', ok ? 'ok' : 'error');
     });
@@ -8182,7 +8296,8 @@ const UI = {
         spScoreKnife: '30', spScoreSeg: '200', spScoreAddon: '0.5', spScoreEps: '' };
       for (const id in defs) { const el = this.$(id); if (el) el.value = defs[id]; }
       this.saveInputs();
-      this.setBar('评分权重已恢复默认（点「计算排刀」更新结果）', '');
+      if (this._lastCalcAt) this._markStale();
+      else this.setBar('评分权重已恢复默认（点「计算排刀」更新结果）', '');
     });
     const ids = ['spMachine', 'spTrimVal', 'spSegMaxW', 'spStackH'];
     ids.forEach((id) => {
