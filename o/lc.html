@@ -354,12 +354,12 @@ html[data-theme="dark"] #pane-plan{
   background: var(--module-bg); color: var(--text-color); font-size: 13px; cursor: pointer;
 }
 #pane-plan .sub-btn:disabled{ opacity: .5; cursor: default; }
-#pane-plan .modal-mask{ position: fixed; inset: 0; background: rgba(0,0,0,.45); display: flex; align-items: center; justify-content: center; z-index: 50; padding: 16px; }
+#pane-plan .modal-mask{ position: fixed; inset: 0; background: rgba(0,0,0,.45); display: flex; align-items: center; justify-content: center; z-index: 50; padding: 16px; overscroll-behavior: contain; }
 #pane-plan .modal-mask[hidden]{ display: none; }
-#pane-plan .modal-box{ background: var(--module-bg, #fff); color: var(--text-color, #222); border-radius: 12px; max-width: 92vw; max-height: 82vh; width: 860px; display: flex; flex-direction: column; overflow: hidden; }
+#pane-plan .modal-box{ background: var(--module-bg, #fff); color: var(--text-color, #222); border-radius: 12px; max-width: 92vw; max-height: 82vh; width: 860px; display: flex; flex-direction: column; overflow: hidden; overscroll-behavior: contain; }
 #pane-plan .modal-head{ display: flex; align-items: center; justify-content: space-between; gap: 10px; padding: 10px 14px; border-bottom: 1px solid var(--border-color, #ddd); }
 #pane-plan .modal-head .sub-btn{ flex: 0 0 auto; padding: 4px 10px; }
-#pane-plan .modal-body{ padding: 10px 14px; overflow: auto; }
+#pane-plan .modal-body{ padding: 10px 14px; overflow: auto; overscroll-behavior: contain; -webkit-overflow-scrolling: touch; touch-action: pan-y; }
 #pane-plan tr.alt-row{ cursor: pointer; }
 #pane-plan tr.alt-row:hover{ background: rgba(64,120,255,.08); }
 #pane-plan .check-list{ list-style: none; margin: 0; padding: 0; font-size: 13px; }
@@ -827,7 +827,7 @@ html[data-theme="dark"] #pane-plan .input-field input:focus,html[data-theme="dar
      JS ① 构建信息（构建脚本注入）
      ============================================================ -->
 <script>
-window.V3_BUILD = {"name":"排刀工具","version":"3.1.0","built":"2026-12-01","calcMd5":"782f3df6b79245bfd1b61195803d20d0","planMd5":"692cc4f05b9f2396d37ec65407fcf87e","planSize":359832};
+window.V3_BUILD = {"name":"排刀工具","version":"3.1.0","built":"2026-12-01","calcMd5":"782f3df6b79245bfd1b61195803d20d0","planMd5":"9a2f58a43a2a1a4b5ab3a3296d3af73c","planSize":364648};
 </script>
 
 <!-- ============================================================
@@ -7453,7 +7453,7 @@ const RENDER = {
         : (r.segments || []).reduce((a, sg) => a + (sg.trim || 0), 0);
       const k = (r.segments || []).length;
       // A（显示修复）：整件行只写「刀序合计（共X刀），分N段，总飞边Y」——不再内联列每段刀序；
-      //   单段件连「分N段：」也不要（避免与整件行重复）。分段明细只通过「展开分段」表格看。
+      //   单段件整件行不写「分1段」；单段件也显示 1 行分段表（不折叠，2026-12-01 业务要求）。
       const aggOrder = {}, aggAddon = {};
       for (const sg of (r.segments || [])) {
         for (const key in (sg.counts || {})) aggOrder[key] = (aggOrder[key] || 0) + sg.counts[key];
@@ -7473,20 +7473,24 @@ const RENDER = {
       if (r.meterReturn) {
         h += '<div class="ret-line">回仓：米数回仓 <b>用长 ' + UI.fmt((r.meterFraction || 0) * 100, 1) + '% ≈ 回仓 ' + UI.fmt(r.returnKg || 0, 1) + 'kg</b></div>';
       }
+      // 分段表：单段件（k=1）也显示 1 行表格（不折叠、无按钮），与多段件表头/列同款；
+      // 多段件默认展开（按钮「收起分段」）。CSV/XLSX 单段件同样已有逐段行，页面与导出口径一致。
+      const rows = r.segments.map((sg, si) => {
+        const specW = sg.width - sg.trim;
+        return [
+          '第' + (si + 1) + '段',
+          this._num(sg.width, 1) + 'mm',
+          UI.fmt(specW, 1) + ' + 飞边 ' + UI.fmt(sg.trim, 1),
+          String(sg.cuts) + ' 条',
+          '<span class="strip-mono">' + UI.esc(sg.seq || '') + '</span>',
+        ];
+      });
       if (k > 1) {
-        const rows = r.segments.map((sg, si) => {
-          const specW = sg.width - sg.trim;
-          return [
-            '第' + (si + 1) + '段',
-            this._num(sg.width, 1) + 'mm',
-            UI.fmt(specW, 1) + ' + 飞边 ' + UI.fmt(sg.trim, 1),
-            String(sg.cuts) + ' 条',
-            '<span class="strip-mono">' + UI.esc(sg.seq || '') + '</span>',
-          ];
-        });
-        // D：分段明细默认展开（按钮显示"收起分段"）
         h += '<button type="button" class="sub-btn seg-toggle" data-seg-toggle="' + i + '">收起分段</button>';
         h += '<div class="seg-detail" data-seg-detail="' + i + '">'
+          + this._table(['段', '段宽', '规格和 + 飞边', '条数', '刀序'], rows) + '</div>';
+      } else {
+        h += '<div class="seg-detail seg-detail-single">'
           + this._table(['段', '段宽', '规格和 + 飞边', '条数', '刀序'], rows) + '</div>';
       }
       h += '</div>';
@@ -8252,6 +8256,7 @@ const UI = {
   _lastCalcAt: 0,
   _stale: false,          // P0：结果是否已过期（输入变化后为 true；导出/候选操作全部禁用）
   _candReturnFocus: null, // P0：候选弹窗关闭后焦点回到触发元素
+  _scrollLock: null,      // 弹窗滚动锁：{y, styles..., inerted..., listeners...}
   _persistKey: 'sp2_inputs_v1',
   $(id) { return document.getElementById(id); },
   esc(s) {
@@ -8400,6 +8405,95 @@ const UI = {
     sync();
   },
 
+  /** 弹窗滚动锁：锁背景（body fixed + scrollY 补偿）+ inert + wheel/touch/keydown 拦截 + focus trap */
+  _lockCandScroll() {
+    if (this._scrollLock) return;
+    const de = document.documentElement, b = document.body, m = this.$('spCandModal');
+    const y = window.scrollY || window.pageYOffset || 0;
+    const lock = {
+      y,
+      deOverflow: de.style.overflow,
+      bOverflow: b.style.overflow,
+      bPosition: b.style.position,
+      bTop: b.style.top,
+      bWidth: b.style.width,
+      inerted: [],
+      wheel: null, touch: null, key: null,
+    };
+    // 1) 锁背景滚动（position:fixed + top:-scrollY，避免锁 overflow 时页面跳顶）
+    de.style.overflow = 'hidden';
+    b.style.overflow = 'hidden';
+    b.style.position = 'fixed';
+    b.style.top = '-' + y + 'px';
+    b.style.width = '100%';
+    // 2) 背景 inert（除弹窗与 script 外的 body 子元素）：焦点/屏幕阅读器不穿透
+    try {
+      for (const el of Array.prototype.slice.call(b.children)) {
+        if (!el || el === m || (el.tagName && el.tagName.toUpperCase() === 'SCRIPT')) continue;
+        lock.inerted.push({ el, inert: el.inert, ariaHidden: el.getAttribute('aria-hidden') });
+        el.inert = true;
+        el.setAttribute('aria-hidden', 'true');
+      }
+    } catch (e) { /* inert 不支持时忽略 */ }
+    const inModalScroll = (t) => !!(t && t.closest && t.closest('#spCandBody'));
+    // 3) 遮罩上 wheel/touchmove 阻止默认（弹窗内部滚动区放行）
+    lock.wheel = (ev) => { if (!inModalScroll(ev.target)) ev.preventDefault(); };
+    lock.touch = (ev) => { if (!inModalScroll(ev.target)) ev.preventDefault(); };
+    if (m) {
+      m.addEventListener('wheel', lock.wheel, { passive: false });
+      m.addEventListener('touchmove', lock.touch, { passive: false });
+    }
+    // 4) 键盘：滚动键在弹窗内滚动区之外一律拦截；Tab 焦点限制在弹窗内（focus trap）
+    lock.key = (ev) => {
+      const mm = this.$('spCandModal');
+      if (!mm || mm.hidden) return;
+      const key = ev.key;
+      if (key === 'Escape' || key === 'Esc') return;   // 关闭逻辑在别处（含焦点恢复/解锁）
+      if (key === 'Tab') {
+        const focusables = Array.prototype.slice.call(mm.querySelectorAll(
+          'button, [href], input, select, textarea, [tabindex]:not([tabindex="-1"])'))
+          .filter((el) => !el.disabled && el.offsetParent !== null);
+        if (!focusables.length) return;
+        const first = focusables[0], last = focusables[focusables.length - 1];
+        const ae = document.activeElement;
+        const inside = mm.contains(ae);
+        if (!inside) { ev.preventDefault(); first.focus(); return; }
+        if (ev.shiftKey && ae === first) { ev.preventDefault(); last.focus(); }
+        else if (!ev.shiftKey && ae === last) { ev.preventDefault(); first.focus(); }
+        return;
+      }
+      const scrollKeys = [' ', 'Spacebar', 'PageUp', 'PageDown', 'ArrowUp', 'ArrowDown', 'Home', 'End'];
+      if (scrollKeys.indexOf(key) >= 0 && !inModalScroll(document.activeElement)) ev.preventDefault();
+    };
+    document.addEventListener('keydown', lock.key, true);
+    this._scrollLock = lock;
+  },
+
+  _unlockCandScroll() {
+    const lock = this._scrollLock;
+    if (!lock) return;
+    this._scrollLock = null;
+    const de = document.documentElement, b = document.body, m = this.$('spCandModal');
+    if (m) {
+      if (lock.wheel) m.removeEventListener('wheel', lock.wheel, { passive: false });
+      if (lock.touch) m.removeEventListener('touchmove', lock.touch, { passive: false });
+    }
+    if (lock.key) document.removeEventListener('keydown', lock.key, true);
+    de.style.overflow = lock.deOverflow || '';
+    b.style.overflow = lock.bOverflow || '';
+    b.style.position = lock.bPosition || '';
+    b.style.top = lock.bTop || '';
+    b.style.width = lock.bWidth || '';
+    for (const it of (lock.inerted || [])) {
+      try {
+        it.el.inert = it.inert;
+        if (it.ariaHidden === null) it.el.removeAttribute('aria-hidden');
+        else it.el.setAttribute('aria-hidden', it.ariaHidden);
+      } catch (e) { /* 忽略 */ }
+    }
+    window.scrollTo(0, lock.y);
+  },
+
   /** 候选弹窗显示（记录触发元素焦点，打开后焦点进入弹窗） */
   _showCandModal(title, html) {
     const t = this.$('spCandTitle');
@@ -8417,6 +8511,7 @@ const UI = {
       const closeBtn = this.$('spCandClose');
       const target = box || closeBtn;
       if (target && typeof target.focus === 'function') { try { target.focus(); } catch (e) { /* 忽略 */ } }
+      this._lockCandScroll();
     }
   },
 
@@ -8424,6 +8519,7 @@ const UI = {
   _hideCandModal() {
     const m = this.$('spCandModal');
     if (m) m.hidden = true;
+    this._unlockCandScroll();
     const back = this._candReturnFocus;
     this._candReturnFocus = null;
     if (back && typeof back.focus === 'function') { try { back.focus(); } catch (e) { /* 忽略 */ } }
