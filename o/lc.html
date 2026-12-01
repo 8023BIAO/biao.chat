@@ -828,7 +828,7 @@ html[data-theme="dark"] #pane-plan .input-field input:focus,html[data-theme="dar
      JS ① 构建信息（构建脚本注入）
      ============================================================ -->
 <script>
-window.V3_BUILD = {"name":"排刀工具","version":"3.1.0","built":"2026-12-01","calcMd5":"782f3df6b79245bfd1b61195803d20d0","planMd5":"099f5e8b5ebc40f6e578239138c472c5","planSize":373523};
+window.V3_BUILD = {"name":"排刀工具","version":"3.1.0","built":"2026-12-01","calcMd5":"782f3df6b79245bfd1b61195803d20d0","planMd5":"83c83862e4bb676e53022734e3fac351","planSize":380545};
 </script>
 
 <!-- ============================================================
@@ -5487,10 +5487,149 @@ const PLAN = {
     return { map, totalN, maxH: maxHAll };
   },
 
+  /**
+   * 业务口径（分段均分补丁）：多段件每规格条数按 k 段均分；除不尽的余数全部放第一段（长段）；
+   * 搭规格同样处理（能整除就各段均分，除不尽全放长段）。
+   * 只改段间条数分布，不改整件每规格总数/总飞边/回仓；采用前用全局 _minSetups 校验 S 不变差。
+   * 返回是否有修改。
+   */
+  _applyHalfSplitRule(rolls, inp) {
+    const cap = Math.max(1, Math.round(Number(inp.capOverride) || 22));
+    const maxStripW = Math.max(1, Number(inp.maxStripW) || 1600);
+    const trimMode = inp.trimMode === 'seg' ? 'seg' : 'roll';
+    const pol = inp.trimPolicy || {};
+    const trimLo = (pol.kind && pol.kind !== 'zero') ? Math.max(0, Number(pol.lo) || 0) : 0;
+    const trimHi = (pol.kind && pol.kind !== 'zero') ? Math.max(trimLo, Number(pol.hi) || 0) : 0;
+    const parseKeys = (o) => Object.keys(o || {}).map(Number).filter((x) => x > 0).sort((a, b) => a - b);
+    const segCounts = (sg) => {
+      const m = {};
+      for (const kk in (sg.counts || {})) if ((sg.counts[kk] || 0) > 0) m[kk] = sg.counts[kk];
+      for (const kk in (sg.addonCounts || {})) if ((sg.addonCounts[kk] || 0) > 0) m[kk] = (m[kk] || 0) + sg.addonCounts[kk];
+      return m;
+    };
+    const ruleRows = (segs) => {
+      const k = segs.length;
+      const ownKeys = {}, addKeys = {};
+      for (const sg of segs) {
+        for (const kk in (sg.counts || {})) if ((sg.counts[kk] || 0) > 0) ownKeys[kk] = 1;
+        for (const kk in (sg.addonCounts || {})) if ((sg.addonCounts[kk] || 0) > 0) addKeys[kk] = 1;
+      }
+      const ownList = parseKeys(ownKeys), addList = parseKeys(addKeys);
+      const split = (list) => {
+        const rows = [];
+        for (let j = 0; j < k; j++) rows.push({});
+        for (const kk of list) {
+          let tot = 0;
+          for (const sg of segs) tot += (sg.counts && sg.counts[kk]) || 0;
+          let addTot = 0;
+          for (const sg of segs) addTot += (sg.addonCounts && sg.addonCounts[kk]) || 0;
+          const q = Math.floor(tot / k), first = tot - q * (k - 1);
+          const aq = Math.floor(addTot / k), afirst = addTot - aq * (k - 1);
+          for (let j = 0; j < k; j++) {
+            const c = j === 0 ? first : q;
+            const a = j === 0 ? afirst : aq;
+            if (c > 0) rows[j].counts = Object.assign(rows[j].counts || {}, { [kk]: c });
+            if (a > 0) rows[j].addonCounts = Object.assign(rows[j].addonCounts || {}, { [kk]: a });
+          }
+        }
+        return { ownList, addList, rows };
+      };
+      return split(ownList.concat(addList));
+    };
+    const isHalf = (segs) => {
+      const k = segs.length;
+      const ownKeys = {}, addKeys = {};
+      for (const sg of segs) {
+        for (const kk in (sg.counts || {})) if ((sg.counts[kk] || 0) > 0) ownKeys[kk] = 1;
+        for (const kk in (sg.addonCounts || {})) if ((sg.addonCounts[kk] || 0) > 0) addKeys[kk] = 1;
+      }
+      const check = (arrs, keys) => {
+        for (const kk in keys) {
+          let tot = 0;
+          for (const sg of segs) tot += (arrs === 'counts' ? (sg.counts && sg.counts[kk]) : (sg.addonCounts && sg.addonCounts[kk])) || 0;
+          const q = Math.floor(tot / k), first = tot - q * (k - 1);
+          for (let j = 0; j < k; j++) {
+            const got = arrs === 'counts' ? ((segs[j].counts && segs[j].counts[kk]) || 0) : ((segs[j].addonCounts && segs[j].addonCounts[kk]) || 0);
+            if (got !== (j === 0 ? first : q)) return false;
+          }
+        }
+        return true;
+      };
+      return check('counts', ownKeys) && check('addon', addKeys);
+    };
+    let changedAny = false;
+    for (let iter = 0; iter < 4; iter++) {
+      let changed = false;
+      for (const r of rolls) {
+        const segs = r.segments || [];
+        const k = segs.length;
+        if (k < 2 || r.rootSplit) continue;
+        if (isHalf(segs)) continue;
+        const { ownList, addList, rows } = ruleRows(segs);
+        const usedWs = rows.map((row) => {
+          let u = 0;
+          for (const kk in (row.counts || {})) u += Number(kk) * row.counts[kk];
+          for (const kk in (row.addonCounts || {})) u += Number(kk) * row.addonCounts[kk];
+          return Math.round(u * 1000) / 1000;
+        });
+        const trimTotal = Math.round(segs.reduce((a, sg) => a + (sg.trim || 0), 0) * 1000) / 1000;
+        const lo = trimMode === 'seg' ? trimLo : 0;
+        const hi = trimMode === 'seg' ? trimHi : Math.max(trimHi, trimTotal);
+        const trims = ROLL._rootAllocTrims(usedWs, trimTotal, lo, hi, maxStripW);
+        if (!trims) continue;
+        const Worig = r.Worig || r.W;
+        const returnW = r.returnW || 0;
+        const newSegs = [];
+        let sumW = 0, bad = false;
+        for (let j = 0; j < k; j++) {
+          const cuts = (Object.values(rows[j].counts || {}).reduce((a, v) => a + v, 0))
+            + (Object.values(rows[j].addonCounts || {}).reduce((a, v) => a + v, 0));
+          if (cuts < 1 || cuts > cap) { bad = true; break; }
+          const width = Math.round((usedWs[j] + trims[j]) * 1000) / 1000;
+          if (width > maxStripW + 1e-6) { bad = true; break; }
+          sumW += width;
+          const list = ownList.concat(addList);
+          const seq = list.map((x) => {
+            const c = (rows[j].counts && rows[j].counts[x]) || (rows[j].addonCounts && rows[j].addonCounts[x]) || 0;
+            return c > 0 ? UI.fmt(Number(x), 1) + '×' + c : '';
+          }).filter(Boolean).join(' + ');
+          const ad = Object.assign({}, rows[j].addonCounts || {});
+          newSegs.push({ width, trim: trims[j], cuts, counts: Object.assign({}, rows[j].counts || {}),
+            addonCounts: ad, seq, usedW: usedWs[j], ownW: usedWs[j] });
+        }
+        if (bad) continue;
+        let residual = Math.round((Worig - returnW - sumW) * 1000) / 1000;
+        if (Math.abs(residual) > 0.02) continue;
+        if (residual !== 0) {
+          const last = newSegs[newSegs.length - 1];
+          last.width = Math.round((last.width + residual) * 1000) / 1000;
+          if (last.width > maxStripW + 1e-6) continue;
+        }
+        const S0 = this._minSetups(rolls);
+        const oldSegs = r.segments;
+        r.segments = newSegs;
+        const S1 = this._minSetups(rolls);
+        if (S1 > S0) { r.segments = oldSegs; continue; }
+        const cs = newSegs.map((sg) => sg.cuts);
+        const spread = Math.max.apply(null, cs) - Math.min.apply(null, cs);
+        const natural = (cs.reduce((a, v) => a + v, 0) % k === 0) ? 0 : 1;
+        r.unbalanced = spread > natural;
+        r.segSpread = spread;
+        r.k = k;
+        changed = true; changedAny = true;
+      }
+      if (!changed) break;
+    }
+    return changedAny;
+  },
+
   /** 组装结果对象（字段与旧版对齐，便于渲染/回归对比） */
-  _buildRes(inp, allPicks, modeLabel) {
+  _buildRes(inp, allPicks, modeLabel, opt) {
     const skipped = allPicks.filter((r) => r && r.skip);
     let rolls = allPicks.filter((r) => r && !r.skip);
+    // 业务口径（分段均分补丁）：最终结果上再统一整理一次多段件的每规格条数分布；
+    // 只在 final（主结果）执行，且全局 S 不变差才采用；聚合值/飞边/回仓不变。
+    if (opt && opt.final) this._applyHalfSplitRule(rolls, inp);
     // 两维度评分 推荐生产顺序：按 _minSetups 的前缀链顺序重排「件序 + 段序」
     // （长刀序→短刀序，后段是前段前缀 = 一边固定、从另一侧减刀），明细/CSV/XLSX 都按此顺序输出。
     rolls = this._orderRollsByChain(rolls);
@@ -7617,7 +7756,7 @@ const PLAN = {
         this._lastLocalSearch = lsMain.moves;
       }
       const modeLabel = this._modeLabel(picks, N);
-      const res = this._buildRes(inp, picks, modeLabel);
+      const res = this._buildRes(inp, picks, modeLabel, { final: true });
       res.localSearchMoves = this._lastLocalSearch || [];
       res.localSearchCount = res.localSearchMoves.length;
       try {
