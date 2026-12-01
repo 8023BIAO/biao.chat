@@ -494,6 +494,7 @@ html[data-theme="dark"] #pane-plan .input-field input:focus,html[data-theme="dar
                 <input type="number" id="spMeterMinPct" min="1" max="99" step="1" value="45" placeholder="45">
               </div>
             </div>
+            
             <div class="input-field">
               <label for="spTimeLimit">最长计算时间 (秒)</label>
               <input type="number" id="spTimeLimit" min="2" max="120" step="1" value="10" placeholder="10">
@@ -827,7 +828,7 @@ html[data-theme="dark"] #pane-plan .input-field input:focus,html[data-theme="dar
      JS ① 构建信息（构建脚本注入）
      ============================================================ -->
 <script>
-window.V3_BUILD = {"name":"排刀工具","version":"3.1.0","built":"2026-12-01","calcMd5":"782f3df6b79245bfd1b61195803d20d0","planMd5":"7d86a4d83acd12979feb1083d5b6449e","planSize":359609};
+window.V3_BUILD = {"name":"排刀工具","version":"3.1.0","built":"2026-12-01","calcMd5":"782f3df6b79245bfd1b61195803d20d0","planMd5":"099f5e8b5ebc40f6e578239138c472c5","planSize":373523};
 </script>
 
 <!-- ============================================================
@@ -2635,11 +2636,31 @@ function trimBandsOf(policy) {
 
 const PATTERN = {
   CACHE_MAX: 300,
+  // P1 内存护栏：缓存按“总叶子数”限，避免 8 规格窄幅把 full 数组堆到 GB 级。
+  CACHE_MAX_LEAVES: 100000,
+  CACHE_MAX_ENTRY_LEAVES: 50000,
   NODE_CAP_DEFAULT: 600000,
 
   _cache: new Map(),
+  _cacheLeaves: 0,
+  _neg: new Set(),
 
-  clearCache() { this._cache.clear(); },
+  clearCache() { this._cache.clear(); this._cacheLeaves = 0; this._neg.clear(); },
+
+  _cmpDefault(a, b) {
+    return Math.abs(a.trim - 10) - Math.abs(b.trim - 10) || b.cuts - a.cuts;
+  },
+
+  _cacheSet(ck, full) {
+    if (full.length > this.CACHE_MAX_ENTRY_LEAVES) return;      // 超大数组不进缓存（结果照常返回）
+    if (this._cache.size >= this.CACHE_MAX
+      || this._cacheLeaves + full.length > this.CACHE_MAX_LEAVES) {
+      this._cache.clear();
+      this._cacheLeaves = 0;
+    }
+    this._cache.set(ck, full);
+    this._cacheLeaves += full.length;
+  },
 
   /** 可搭规格组合：每规格 0~2 刀，总数 ≤ addonTotalMax（与旧版同规则） */
   addonCombos(addons, addonTotalMax) {
@@ -2683,11 +2704,41 @@ const PATTERN = {
     const addonTotalMax = Number.isFinite(o.addonTotalMax) ? Math.max(0, o.addonTotalMax) : 2;
     const nodeCap = Number.isFinite(o.nodeCap) && o.nodeCap > 0 ? o.nodeCap : this.NODE_CAP_DEFAULT;
 
-    // 缓存键（只缓存未截断结果）
-    const ck = [segW, list.join(','), cap, lo, hi, addonList.join('+'), addonTotalMax].join('|');
+    // 缓存键（只缓存未截断结果）。P1：把 nodeCap / 枚举顺序 / rank 模式也纳入键，
+    // 避免“legacy 完整枚举”与“P1 限节点枚举”互相命中，导致同输入因缓存状态不同而结果不同。
+    const ck = [segW, list.join(','), cap, lo, hi, addonList.join('+'), addonTotalMax,
+      nodeCap, o.order || '', o.rank ? 'R' : '', o.p1 ? 'P' : ''].join('|');
+
+    // P1 可行性预判（确定性结论，不依赖枚举顺序）：
+    //   最窄规格一条都放不下，或即使 cap 条全用最宽规格也够不到 trim≤hi → 必然无解。
+    const minSpec = Math.min.apply(null, list);
+    const maxSpec = Math.max.apply(null, list);
+    // 搭规格刀也是成品刀：可行性上界/下界必须把它算进来，否则会误判“无解”。
+    const minAddon = addonList.length ? Math.min.apply(null, addonList) : Infinity;
+    const maxAddon = addonList.length ? Math.max.apply(null, addonList) : 0;
+    const minCutW = Math.min(minSpec, minAddon);
+    const maxCutW = Math.max(maxSpec, maxAddon);
+    if (segW < minCutW + lo - 1e-9 || cap * maxCutW < segW - hi - 1e-9) {
+      if (this._neg.size < 2000) this._neg.add(ck);
+      out.nodes = 0;
+      out.truncated = false;
+      return out;
+    }
+    if (this._neg.has(ck)) {
+      out.nodes = 0;
+      out.truncated = false;
+      return out;
+    }
+
     if (!o.noCache && this._cache.has(ck)) {
       const full = this._cache.get(ck);
-      return (o.maxResults && o.maxResults > 0) ? full.slice(0, o.maxResults) : full.slice();
+      let res = o.rank
+        ? full.slice().sort((a, b) => o.rank(a) - o.rank(b) || this._cmpDefault(a, b))
+        : full.slice();
+      if (o.maxResults && o.maxResults > 0) res = res.slice(0, o.maxResults);
+      res.nodes = 0;
+      res.truncated = false;
+      return res;
     }
 
     const addonCombos = addonList.length ? this.addonCombos(addonList, addonTotalMax) : [{ w: 0, cuts: 0, cm: {} }];
@@ -2701,10 +2752,24 @@ const PATTERN = {
       return Number.isInteger(r) ? String(r) : String(r);
     };
 
+    // P1：DFS 支持“大规格先填 + 目标计数优先”；默认行为（无 targets/order）与旧版完全一致。
+    const orderIdx = [];
+    for (let i = 0; i < n; i++) orderIdx.push(i);
+    if (o.order === 'desc') orderIdx.sort((a, b) => list[b] - list[a]);
+    const targets = Array.isArray(o.targetCounts) ? o.targetCounts : null;
+    const p1 = !!o.p1 || !!targets || o.order === 'desc';
     const rec = (i, usedW, cuts) => {
       if (aborted) return;
       nodes++;
       if (nodes > nodeCap) { aborted = true; return; }
+      // P1 下界/上界剪枝（只剪“必然无解”的分支，不改变有效解集合）：
+      //   usedW 已超过 segW-lo → 再加任何刀飞边都会 <lo；
+      //   剩余刀位全用最宽规格也到不了 segW-hi → 松边。
+      // 默认调用（无 p1/targets/order）不走这两条，保持旧版截断子集与结果逐字节一致。
+      if (p1) {
+        if (usedW > segW - lo + 1e-9) return;
+        if (usedW + (cap - cuts) * maxCutW < segW - hi - 1e-9) return;
+      }
       if (i === n) {
         // 叶子：先做飞边/条数合法性判断（绝大多数不合法），合法后才拼对象
         for (const ac of addonCombos) {
@@ -2725,33 +2790,43 @@ const PATTERN = {
         }
         return;
       }
-      const sp = list[i];
+      const oi = orderIdx[i];
+      const sp = list[oi];
       const maxV = Math.min(cap - cuts, Math.floor((segW - usedW - lo) / sp + 1e-9));
-      // 从大到小：先出"塞得满"的组合，截断时损失最小（与旧版一致）
-      for (let v = maxV; v >= 0; v--) {
-        counts[i] = v;
-        rec(i + 1, usedW + v * sp, cuts + v);
-        if (aborted) break;
+      if (targets) {
+        const tc = Math.max(0, Math.min(maxV, Math.round(Number(targets[oi]) || 0)));
+        // 先试目标计数，再向两侧扩展（保证“贴近订单配比”的刀序先被枚举到）
+        for (let d = 0; d <= maxV; d++) {
+          if (tc - d >= 0) { counts[oi] = tc - d; rec(i + 1, usedW + (tc - d) * sp, cuts + (tc - d)); if (aborted) break; }
+          if (d > 0 && tc + d <= maxV) { counts[oi] = tc + d; rec(i + 1, usedW + (tc + d) * sp, cuts + (tc + d)); if (aborted) break; }
+        }
+      } else {
+        // 从大到小：先出"塞得满"的组合，截断时损失最小（与旧版一致）
+        for (let v = maxV; v >= 0; v--) {
+          counts[oi] = v;
+          rec(i + 1, usedW + v * sp, cuts + v);
+          if (aborted) break;
+        }
       }
-      counts[i] = 0;
+      counts[oi] = 0;
     };
     rec(0, 0, 0);
 
-    out.sort((a, b) => Math.abs(a.trim - 10) - Math.abs(b.trim - 10) || b.cuts - a.cuts);
+    out.sort((a, b) => this._cmpDefault(a, b));
     out.nodes = nodes;
     out.truncated = aborted;
     const full = out.slice();                       // 缓存必须存完整枚举（不受 maxResults 影响）
-    const res = (o.maxResults && o.maxResults > 0) ? full.slice(0, o.maxResults) : full.slice();
+    if (!aborted && !o.noCache) this._cacheSet(ck, full);
+    if (!aborted && full.length === 0 && this._neg.size < 2000) this._neg.add(ck);  // 只记“确定无解”，截断不记
+    let res = o.rank
+      ? full.slice().sort((a, b) => o.rank(a) - o.rank(b) || this._cmpDefault(a, b))
+      : full.slice();
+    if (o.maxResults && o.maxResults > 0) res = res.slice(0, o.maxResults);
     res.nodes = nodes;
     res.truncated = aborted;
-    if (!aborted && !o.noCache) {
-      if (this._cache.size > this.CACHE_MAX) this._cache.clear();
-      this._cache.set(ck, full);
-    }
     return res;
   },
 };
-
 
 
 /* ===== 成卷候选（ROLL）===== */
@@ -3540,31 +3615,46 @@ const ROLL = {
     const maxStripW = Math.max(1, Number(cfg.maxStripW) || 1600);
     const list = [];
     for (const sg of segs) for (const kk in (sg.counts || {})) if (list.indexOf(Number(kk)) < 0) list.push(Number(kk));
-    for (const sg of segs) for (const kk in (sg.addonCounts || {})) if ((sg.addonCounts[kk] || 0) > 0) return null;
     if (!list.length) return null;
     const tot = list.map((sp) => { let c = 0; for (const sg of segs) c += (sg.counts[sp] || 0); return c; });
     const T = tot.reduce((a, v) => a + v, 0);
     if (T < k) return null;
+    // P4：搭规格当作根段末尾刀位，总量不变；奇数余量归第一段（长段），其余段不带搭规格。
+    const addTot = {};
+    for (const sg of segs) for (const kk in (sg.addonCounts || {})) {
+      const v = Number(sg.addonCounts[kk]) || 0;
+      if (v > 0) addTot[kk] = (addTot[kk] || 0) + v;
+    }
+    const addList = Object.keys(addTot).map(Number).sort((a, b) => a - b);
+    const addonCuts = addList.reduce((a, sp) => a + addTot[sp], 0);
+    const addonUsedW = addList.reduce((a, sp) => a + addTot[sp] * sp, 0);
+    // 有搭规格的均分重排只对 k=2 启用：k≥3 的 addon 长链（如 61/78 4 段）必须保留原排法，
+    // 否则会破坏 step2 A 的 750/612/612/551 前缀链；k2 是现场 2505 单的目标形态。
+    if (addonCuts > 0 && k > 2) return null;
     const totalTrim = Math.round((o.trim || 0) * 1000) / 1000;
     const q = Math.floor(T / k), r = T % k;
     const sizes = [];
     for (let j = 0; j < k; j++) sizes.push(j < r ? q + 1 : q);
     const tryRows = (rows) => {
       const usedWs = rows.map((row) => row.reduce((a, v, i) => a + v * list[i], 0));
+      if (addonCuts) usedWs[0] += addonUsedW;
       const trims = this._rootAllocTrims(usedWs, totalTrim, lo, hi, maxStripW);
       if (!trims) return null;
       const outSegs = [];
       let sumW = 0;
       for (let j = 0; j < k; j++) {
-        const cuts = rows[j].reduce((a, v) => a + v, 0);
+        const cuts = rows[j].reduce((a, v) => a + v, 0) + (j === 0 ? addonCuts : 0);
         if (cuts < 1 || cuts > cap) return null;
         const width = Math.round((usedWs[j] + trims[j]) * 1000) / 1000;
         if (width > maxStripW + 1e-6) return null;
         sumW += width;
         const cm = {};
         for (let i = 0; i < list.length; i++) if (rows[j][i]) cm[list[i]] = rows[j][i];
-        const seq = list.map((x, i) => (rows[j][i] ? UI.fmt(Number(x), 1) + '×' + rows[j][i] : '')).filter(Boolean).join(' + ');
-        outSegs.push({ width, trim: trims[j], counts: cm, addonCounts: {}, cuts,
+        const ad = j === 0 ? Object.assign({}, addTot) : {};
+        const seq = list.map((x, i) => (rows[j][i] ? UI.fmt(Number(x), 1) + '×' + rows[j][i] : '')).filter(Boolean)
+          .concat(j === 0 ? addList.map((x) => (addTot[x] ? UI.fmt(Number(x), 1) + '×' + addTot[x] : '')).filter(Boolean) : [])
+          .join(' + ');
+        outSegs.push({ width, trim: trims[j], counts: cm, addonCounts: ad, cuts,
           seq, usedW: Math.round(usedWs[j] * 1000) / 1000, ownW: Math.round(usedWs[j] * 1000) / 1000 });
       }
       const residual = Math.round(((o.Worig || o.W) - (o.returnW || 0) - sumW) * 1000) / 1000;
@@ -4079,36 +4169,69 @@ const ROLL = {
     const list = (specs || []).filter((x) => x > 0);
     if (!list.length) return [];
     const nodeCap = 80000;
+    // P1：dev 改成 per-roll 目标（orders/rollCount，按 kg），并同时保留旧“整单 dev”候选。
+    // 旧实现拿整单 1500kg 当目标，等于只挑“单卷产出最大”的 35×12+60×…；per-roll 目标
+    // 才会把“配比贴近每卷 150kg”的刀序排上来。为了只加不删，这里跑两遍顺序（原顺序/大规格先填），
+    // 最后按新 dev 取前 N、旧 dev 再取前 N，合并去重。
+    const rc = Math.max(1, Number(cfg && cfg.rollCount) || 1);
+    const rollTarget = (orders || []).map((v) => (Number(v) || 0) / rc);
     const found = [];
-    let nodes = 0;
-    const counts = new Array(list.length).fill(0);
-    const devOfCounts = () => {
-      let d = 0;
-      for (let i = 0; i < list.length; i++) d += Math.abs(counts[i] * list[i] * M / W - (orders[i] || 0));
-      return d;
+    const collect = (desc) => {
+      const idxs = list.map((_, i) => i);
+      if (desc) idxs.sort((a, b) => list[b] - list[a]);
+      const counts = new Array(list.length).fill(0);
+      let nodes = 0;
+      const devNewOf = () => {
+        let d = 0;
+        for (let i = 0; i < list.length; i++) d += Math.abs(counts[i] * list[i] * M / W - (rollTarget[i] || 0));
+        return d;
+      };
+      const devOldOf = () => {
+        let d = 0;
+        for (let i = 0; i < list.length; i++) d += Math.abs(counts[i] * list[i] * M / W - (orders[i] || 0));
+        return d;
+      };
+      const rec = (level, usedW, cuts) => {
+        if (nodes++ > nodeCap) return;
+        if (usedW > maxCutW + 1e-9) return;
+        if (level === list.length) {
+          if (cuts > 0 && usedW > 0) {
+            found.push({ counts: counts.slice(), usedW, cuts, devNew: devNewOf(), devOld: devOldOf() });
+          }
+          return;
+        }
+        const oi = idxs[level];
+        const sp = list[oi];
+        const maxV = Math.min(cap - cuts, Math.floor((maxCutW - usedW) / sp + 1e-9));
+        for (let v = maxV; v >= 0; v--) {
+          counts[oi] = v;
+          rec(level + 1, usedW + v * sp, cuts + v);
+          if (nodes > nodeCap) break;
+        }
+        counts[oi] = 0;
+      };
+      rec(0, 0, 0);
     };
-    const rec = (i, usedW, cuts) => {
-      if (nodes++ > nodeCap) return;
-      if (usedW > maxCutW + 1e-9) return;
-      if (i === list.length) {
-        if (cuts > 0 && usedW > 0) found.push({ counts: counts.slice(), usedW, cuts, dev: devOfCounts() });
-        return;
-      }
-      const sp = list[i];
-      const maxV = Math.min(cap - cuts, Math.floor((maxCutW - usedW) / sp + 1e-9));
-      for (let v = maxV; v >= 0; v--) {
-        counts[i] = v;
-        rec(i + 1, usedW + v * sp, cuts + v);
-        if (nodes > nodeCap) break;
-      }
-      counts[i] = 0;
+    collect(false);
+    collect(true);
+    const byNew = found.slice().sort((a, b) => a.devNew - b.devNew || b.cuts - a.cuts);
+    const byOld = found.slice().sort((a, b) => a.devOld - b.devOld || b.cuts - a.cuts);
+    const limit = Math.max(80, Number(cfg.autoReturnLimit) || 80);
+    const picked = [];
+    const seenPick = Object.create(null);
+    const addPick = (f) => {
+      const key = JSON.stringify(f.counts) + '#' + Math.round(f.usedW * 10);
+      if (seenPick[key]) return;
+      seenPick[key] = 1;
+      picked.push(f);
     };
-    rec(0, 0, 0);
-    found.sort((a, b) => a.dev - b.dev || b.cuts - a.cuts);
+    for (const f of byNew.slice(0, limit)) addPick(f);
+    for (const f of byOld.slice(0, limit)) addPick(f);
+    found.length = 0;
     const out = [];
     const seen = Object.create(null);
-    for (const f of found) {
-      if (out.length >= (cfg.autoReturnLimit || 80)) break;
+    for (const f of picked) {
+      if (out.length >= limit * 2) break;
       const cm = {};
       for (let i = 0; i < list.length; i++) if (f.counts[i]) cm[list[i]] = f.counts[i];
       const key = JSON.stringify(cm) + '#' + Math.round(f.usedW);
@@ -4370,7 +4493,7 @@ const ROLL = {
       ? orders.map((v) => (Number(v) || 0) / rc) : [];
     const opts = [];
     const seen = Object.create(null);
-    const push = (o) => { if (!o) return; if (seen[o.key]) return; seen[o.key] = 1; opts.push(o); };
+    const push = (o) => { if (!o) return false; if (seen[o.key]) return false; seen[o.key] = 1; opts.push(o); return true; };
     const hasAddonSpec = (c.addons || []).some((a) => a > 0);
 
     // —— k=1 整卷单序 ——
@@ -4555,9 +4678,62 @@ const ROLL = {
       }
     }
 
+    // —— P1 k=2 order-fit（提前生成，供 legacy 等宽 k2 做“有候选就跳过”的判断）——
+    // 旧 legacy k2 是整段 600k 枚举/top14，是 user/m55 的主要耗时；P1 k2 用 order-fit top80/nodeCap10k。
+    // 只有 P1 k2 真有候选时才跳过 legacy k2；P1 为空（或 rootOnly）时 legacy k2 仍按旧路径运行。
+    const p1Targets = perRollOrders.length
+      ? perRollOrders
+      : (orders || []).map((v) => (Number(v) || 0) / Math.max(1, rc));
+    const p1Counts = p1Targets.map((kg, i) => Math.max(0, (Number(kg) || 0) / (specs[i] * mw)));
+    const p1Rank = (p) => {
+      let d = 0;
+      for (let i = 0; i < specs.length; i++) {
+        d += Math.abs((p.counts[specs[i]] || 0) * specs[i] * mw - (p1Targets[i] || 0));
+      }
+      return d;
+    };
+    const p1K2Cands = [];
+    if (!c._noReturn && !c.p1Off && !c.returnMeterOn && maxSplit >= 2 && !c._noSplit && W > 1) {
+      const base2 = Math.floor((W / 2) * 2) / 2;
+      const widths2 = [base2, Math.round((W - base2) * 1000) / 1000];
+      if (widths2.every((w) => w > 0 && w <= maxStripW + 1e-6)) {
+        const lists2 = [];
+        let ok2 = true;
+        for (const w of widths2) {
+          const segTargets = p1Targets.map((kg) => (Number(kg) || 0) * (w / W));
+          const segCounts = segTargets.map((kg, i) => Math.max(0, kg / (specs[i] * mw)));
+          const rankSeg = (p) => {
+            let d = 0;
+            for (let i = 0; i < specs.length; i++) {
+              d += Math.abs((p.counts[specs[i]] || 0) * specs[i] * mw - (segTargets[i] || 0));
+            }
+            return d;
+          };
+          const ps2 = PATTERN.gen(w, specs, cap, lo, hi, Object.assign({}, addonOpt, {
+            maxResults: 80, rank: rankSeg, targetCounts: segCounts, order: 'desc', p1: true, nodeCap: 10000,
+          }));
+          if (!ps2.length) { ok2 = false; break; }
+          lists2.push(ps2);
+        }
+        if (ok2) {
+          const beamOrders = perRollOrders.length ? perRollOrders : (orders || []);
+          for (const o of this._combineBeam(W, M, widths2, lists2, beamOrders, mw, 96)) {
+            o._p1 = true;
+            // 先只暂存，等 legacy/root 候选都进 opts 后再 push——与 combo80 原型的候选顺序一致，
+            // 避免早期 P1 候选先占 coarse key、把后面的候选误并掉。
+            p1K2Cands.push(o);
+          }
+        }
+      }
+    }
+
     // —— k=2..maxSplit 等宽分段（k 下限 = 母卷宽 ÷ 分段最大宽 向上取整，是"推导值"不是拍脑袋）——
     const kByWidth = Math.max(2, Math.ceil(W / maxStripW - 1e-9));
-    for (let k = c._noSplit ? maxSplit + 1 : Math.min(kByWidth, maxSplit); k <= maxSplit; k++) {
+    // P2 combo80：P1 k2 有候选时跳过 legacy k2（k≥3 全保留）；P1 k2 为空时回退 legacy k2。
+    const kStart = c._noSplit
+      ? maxSplit + 1
+      : (p1K2Cands.length ? Math.max(3, Math.min(kByWidth, maxSplit)) : Math.min(kByWidth, maxSplit));
+    for (let k = kStart; k <= maxSplit; k++) {
       const base = Math.floor((W / k) * 2) / 2; // 0.5mm 向下取整
       const widths = [];
       for (let i = 0; i < k - 1; i++) widths.push(base);
@@ -4851,7 +5027,7 @@ const ROLL = {
         return keyOf(cnt) + '|' + keyOf(ad)
           + '#' + Math.round((o.trim || 0) * 1000)
           + '#' + Math.round((o.returnW || 0) * 1000)
-          + '#' + (o.returnKind || '');
+          + '#' + (o.returnKind || '')
       };
       const bySig = new Map();
       for (const p of prefixPairs) {
@@ -4874,6 +5050,8 @@ const ROLL = {
         let replaced = 0;
         for (const o of opts) {
           if (!o || o.prefixPair || (o.segments || []).length !== 2) continue;
+          // P4 复核收窄：meterReturn 保持跳过。放开米数回仓会在某些单（如双回仓 AB 例）
+          // 把跨卷前缀链打断、S 0→1；现场单的 5/6→6/5 靠 addon + roll 飞边放宽即可，不依赖本项。
           if (o.meterReturn || o.mixedReturn || o.halfAxis) continue;
           const segs = o.segments;
           const w0 = widthsOf(segs[0]), w1 = widthsOf(segs[1]);
@@ -4912,7 +5090,7 @@ const ROLL = {
           + '#' + Math.round((o.trim || 0) * 1000)
           + '#' + Math.round((o.returnW || 0) * 1000)
           + '#' + (o.returnKind || '')
-          + '#' + segs.length;
+          + '#' + segs.length
       };
       const spreadOf = (o) => {
         const cs = ((o && o.segments) || []).map((sg) => sg.cuts);
@@ -4964,7 +5142,10 @@ const ROLL = {
         // 没有更好的同口径候选时：现场重排成「零头+搭规格进根段、其余段为根段前缀」；
         // 若重排后前缀性质不变差且条数差更小才采用（前缀优先，其次差）。
         if (!newSegs) {
-          const rb = this._rootRebalanceSegs(o, { lo, hi, cap, maxStripW });
+          // 飞边口径：roll 模式只约束整卷合计，段内可以低于 lo；seg 模式才逐段卡 [lo,hi]。
+          const rbLo = c.trimMode === 'roll' ? 0 : lo;
+          const rbHi = c.trimMode === 'roll' ? Math.max(hi, Math.ceil((o.trim || 0) * 1000) / 1000) : hi;
+          const rb = this._rootRebalanceSegs(o, { lo: rbLo, hi: rbHi, cap, maxStripW });
           if (rb) {
             const oSegs = (o.segments || []).map((sg) => sg);
             const rbObj = { segments: rb };
@@ -5042,6 +5223,67 @@ const ROLL = {
       }
     }
 
+    // —— P1 k=1 + k=2（非米数：k=2 已在上面暂存；米数：完整走 321ff 的 P1 k1/k2 top200/20k + legacy k2）——
+    const legacy = opts.slice();
+    if (!c._noReturn) {
+      const isMeter = !!(c.p1Off || c.returnMeterOn);
+      const p1fit = PATTERN.gen(W, specs, cap, lo, hi, Object.assign({}, addonOpt, {
+        maxResults: 160, rank: p1Rank, targetCounts: p1Counts, order: 'desc', p1: true, nodeCap: 20000,
+      }));
+      for (const p of p1fit) {
+        const o = this._mk(W, M, 'whole', [{ width: W, p }], {});
+        o._p1 = true;
+        push(o);
+      }
+      if (isMeter) {
+        // 米数回仓单：321ff 口径 = P1 k2 top200/20k + legacy k2（不跳过）
+        if (maxSplit >= 2 && !c._noSplit && W > 1) {
+          const base2 = Math.floor((W / 2) * 2) / 2;
+          const widths2 = [base2, Math.round((W - base2) * 1000) / 1000];
+          if (widths2.every((w) => w > 0 && w <= maxStripW + 1e-6)) {
+            const lists2 = [];
+            let ok2 = true;
+            for (const w of widths2) {
+              const segTargets = p1Targets.map((kg) => (Number(kg) || 0) * (w / W));
+              const segCounts = segTargets.map((kg, i) => Math.max(0, kg / (specs[i] * mw)));
+              const rankSeg = (p) => {
+                let d = 0;
+                for (let i = 0; i < specs.length; i++) {
+                  d += Math.abs((p.counts[specs[i]] || 0) * specs[i] * mw - (segTargets[i] || 0));
+                }
+                return d;
+              };
+              const ps2 = PATTERN.gen(w, specs, cap, lo, hi, Object.assign({}, addonOpt, {
+                maxResults: 200, rank: rankSeg, targetCounts: segCounts, order: 'desc', p1: true, nodeCap: 20000,
+              }));
+              if (!ps2.length) { ok2 = false; break; }
+              lists2.push(ps2);
+            }
+            if (ok2) {
+              const beamOrders = perRollOrders.length ? perRollOrders : (orders || []);
+              for (const o of this._combineBeam(W, M, widths2, lists2, beamOrders, mw, 96)) {
+                o._p1 = true;
+                push(o);
+              }
+            }
+          }
+        }
+      } else {
+        for (const o of p1K2Cands) push(o);
+      }
+    }
+
+    // P1 新通道是在旧“段宽 ≤ maxStripW”硬过滤之后才加入 opts 的；这里对新增候选补同一条约束，
+    // 条件与非 P1 完全一致（单字段严格，不设整卷单段豁免）——否则 1605 母卷的 k=1 整卷候选会漏网。
+    {
+      const segMaxW = Math.max(1, Number(c.maxStripW) || 1600);
+      for (let i = opts.length - 1; i >= 0; i--) {
+        const o = opts[i];
+        if (!o || o.skip) continue;
+        if ((o.segments || []).some((sg) => sg.width > segMaxW + 1e-6)) opts.splice(i, 1);
+      }
+    }
+
     // 排序：两维度评分 两维度评分「候选池粗排」版本（与 50-plan.js 正式评分同向；正式选优仍由 _scoreParts 决定）。
     //   重量近似 = 严重少交×α + 超交×β + 飞边kg×γ − 搭规格kg×价值系数（删旧 +80/刀、+5/kg；少交不抵扣）
     //   时间近似 = 多一段×seg + 调刀S×knife（单卷口径：段数-1、前缀链数-1）
@@ -5095,6 +5337,20 @@ const ROLL = {
       return w + skCfg.eps * (t > 0 ? t / (t + 600) : 0);
     };
     const limit = c.perRollLimit || 160;
+    // P1：旧候选只加不删 —— 新通道可能把旧候选挤出 85 名；这里保底追加最多 20 个旧候选（按 sk）。
+    // 不删除任何新候选，也不改最终 _cmpScore 选优。
+    const legacySorted = legacy.slice()
+      .sort((a, b) => sk(a) - sk(b) || a.trim - b.trim || b.cuts - a.cuts);
+    const withLegacy = (base) => {
+      const has = new Set(base.map((o) => o.key));
+      for (const o of legacySorted) {
+        if (base.length >= limit + 20) break;
+        if (has.has(o.key)) continue;
+        base.push(o);
+        has.add(o.key);
+      }
+      return base;
+    };
     // 有可搭规格时：按 k 分组保留多样性，避免某一 k（或含搭规格的候选）把其它整体挤掉；
     // 无搭规格时：直接按统一口径排序截断（保证排序口径统一）。
     const hasAddons = (c.addons || []).length > 0;
@@ -5134,7 +5390,7 @@ const ROLL = {
     };
     if (!hasAddons) {
       opts.sort((a, b) => sk(a) - sk(b) || a.trim - b.trim || b.cuts - a.cuts);
-      return ensureDiversity(opts.slice(0, limit));
+      return ensureDiversity(withLegacy(opts.slice(0, limit)));
     }
     const byK = {};
     for (const o of opts) (byK[o.k] = byK[o.k] || []).push(o);
@@ -5145,7 +5401,7 @@ const ROLL = {
       picked.push.apply(picked, byK[k].slice(0, quota));
     }
     picked.sort((a, b) => sk(a) - sk(b) || a.trim - b.trim || b.cuts - a.cuts);
-    return ensureDiversity(picked.slice(0, limit));
+    return ensureDiversity(withLegacy(picked.slice(0, limit)));
   },
 };
 
@@ -5183,6 +5439,8 @@ const PLAN = {
       returnMeterOn: !!inp.returnMeterOn,
       maxStripW: inp.maxStripW || 1600,
       trimMode: inp.trimMode === 'seg' ? 'seg' : 'roll',   // 飞边判定对象：整卷合计（默认）/ 每段
+      // 口径备注（2026-12-01 现场确认，勿改 UI 文案）：timeLimitSec 是“搜索规模档”，不是墙钟 deadline。
+      // 5s→85 候选 / 36 束宽；实际耗时由输入枚举量决定，可能明显超过设定秒数。UI 仍显示“最长计算时间”。
       perRollLimit: (() => {
         const tsec = Math.max(2, Math.min(120, Number(inp.timeLimitSec) || 10));
         // 线性预算：2s/5s/10s/120s 明显区分；上限 400 防手机假死
@@ -5194,6 +5452,8 @@ const PLAN = {
       genMixed: inp.genMixed !== false,
       onlyMixed: !!inp.onlyMixed,
       rollCount: (inp.Ws || []).length || 1,
+      // 米数回仓输入（含其各族）沿用 321ff 通道：P1 order-fit 只对非米数输入启用。
+      p1Off: !!inp._p1Off,
       // 两维度评分 两维度评分：候选预筛 sk 用同一套现场权重（含 ε 自动值）
       scoreCfg: inp.scoreCfg || null,
       scoring: SCORE.cfgOf(inp),
@@ -6574,9 +6834,9 @@ const PLAN = {
     const used = res.totalOut + res.trimKg + res.returnKg;
     const diff = used - res.paperAllKg;
     const okCons = Math.abs(diff) <= Math.max(0.5, res.paperAllKg * 0.0005);
-    mk(okCons, '重量核对：产出 ' + UI.fmt(res.totalOut, 1) + ' + 飞边 ' + UI.fmt(res.trimKg, 1)
-      + (res.returnKg > 0 ? ' + 回仓 ' + UI.fmt(res.returnKg, 1) : '')
-      + ' = ' + UI.fmt(used, 1) + 'kg ≤ 已用母卷 ' + UI.fmt(res.paperAllKg, 1) + 'kg'
+    mk(okCons, '重量核对：产出 ' + UI.fmt(res.totalOut, 1) + ' kg + 飞边 ' + UI.fmt(res.trimKg, 1) + ' kg'
+      + (res.returnKg > 0 ? ' + 回仓 ' + UI.fmt(res.returnKg, 1) + ' kg' : '')
+      + ' = ' + UI.fmt(used, 1) + ' kg ≤ 已用母卷 ' + UI.fmt(res.paperAllKg, 1) + ' kg'
       + (res.unusedMothers.length ? '（另少开 ' + res.unusedMothers.length + ' 卷未用）' : ''));
     // 2) 条数上限
     let capBad = 0;
@@ -6638,12 +6898,12 @@ const PLAN = {
         // 母卷够却少交
         // A4：括号只在现场勾选了回仓时才出现；未勾选时明确写"未启用回仓"
         const retOn = !!(inp.returnWidthOn || inp.returnMeterOn);
-        mk(true, '少交 ' + UI.fmt(netDiff, 1) + 'kg（订单 ' + UI.fmt(totalOrder, 1) + 'kg，母卷 '
+        mk(true, '净差 ' + UI.fmt(netDiff, 1) + 'kg（订单 ' + UI.fmt(totalOrder, 1) + 'kg，母卷 '
           + UI.fmt(res.paperAllKg, 1) + 'kg，本方案产出 ' + UI.fmt(res.totalOut, 1) + 'kg）；母卷够，属'
           + (retOn ? '回仓/刀序分配未补足（自动回仓已开启）' : '刀序/条数分配未补足（未启用回仓）')
           + '；各规格差：' + lines.join('，'), true);
       } else {
-        mk(seriousShort <= 0.05, (netDiff > 0.5 ? '少交 ' : (netDiff < -0.5 ? '超交 ' : '偏差 '))
+        mk(seriousShort <= 0.05, (netDiff > 0.5 ? '净差 ' : (netDiff < -0.5 ? '超交 ' : '偏差 '))
           + UI.fmt(Math.abs(netDiff), 1) + 'kg（各规格差：' + lines.join('，') + '）', seriousShort > 0.05);
       }
     } else {
@@ -6757,11 +7017,11 @@ const PLAN = {
         const sp = res.specs[i];
         const m = RULES.specMetrics(res.out[sp] || 0, res.orders[i] || 0, sp, res.mwMax || 0);
         if (m.seriousShortKg > 0.05) {
-          bad.push('规格 ' + UI.fmt(sp, 1) + 'mm：本方案最多出 ' + UI.fmt(res.out[sp] || 0, 1) + 'kg，缺 '
+          bad.push('规格 ' + UI.fmt(sp, 1) + 'mm：本方案产出 ' + UI.fmt(res.out[sp] || 0, 1) + 'kg，缺 '
             + UI.fmt(m.seriousShortKg, 1) + 'kg');
         }
       }
-      if (bad.length) mk(true, '规格诊断：' + bad.join('；') + ' —— 建议换更宽/更窄的母卷，或放宽条数上限/飞边区间', true);
+      if (bad.length) mk(true, '规格诊断：' + bad.join('；') + ' —— 可检查母卷/规格/飞边/条数上限，或查看其他候选', true);
     }
     // 8c2) 勾了回仓但实际回仓 0：解释原因（现场最常问的"为什么没回仓"）
     if ((inp.returnWidthOn || inp.returnMeterOn) && (res.returnKg || 0) <= 0.5) {
@@ -7161,6 +7421,8 @@ const PLAN = {
       const tls = Math.max(2, Math.min(120, Number(inp && inp.timeLimitSec) || 10));
       this._timedOut = false;
       if (!inp || inp.error) return { error: (inp && inp.error) || '输入为空' };
+      // P2B：米数回仓输入（含 _planFamilies 的各族）整体走 321ff 通道，避免 P1 order-fit 改变 m55b 选优。
+      if (!inp._family && inp.returnMeterOn) inp = Object.assign({}, inp, { _p1Off: true });
       // 双回仓：旧版 calcFamilies 分别跑「混合 / 仅规格 / 仅米数」再比较取优
       if (!inp._family && inp.returnWidthOn && inp.returnMeterOn && Array.isArray(inp.specs) && inp.specs.length) {
         return this._planFamilies(inp);
@@ -7405,7 +7667,7 @@ const PLAN = {
         res.alternatives = alts.map((a) => {
           const ar = this._buildRes(inp, a.picks, this._modeLabel(a.picks, N));
           return { modeLabel: ar.modeLabel, totalOut: ar.totalOut, short: a.short, over: a.over,
-            K: ar.K, rolls: ar.rolls.length, totalCuts: ar.totalCuts,
+            K: ar.K, S: ar.S, rolls: ar.rolls.length, totalCuts: ar.totalCuts,
             detail: this._candDetail(ar), res: ar,
           };
         });
@@ -7528,8 +7790,8 @@ const RENDER = {
     rows.push(['<b>合计</b>', '<b>' + res.totalCuts + ' 条</b>', '<b>' + piesAll + ' 饼</b>',
       '<b>' + this._num(res.totalOut, 1) + '</b>', '<b>' + this._num(ordersSum, 1) + '</b>',
       '<b>' + (diffAll > 0 ? '+' : '') + this._num(diffAll, 1) + '</b>']);
-    return this._table(['规格', '条数', '饼数', '产出 kg', '订单 kg', '差'], rows)
-      + (hasAddon ? '<div class="hint">合计口径：条数/饼数/产出含搭规格；订单/差只算订单规格。</div>' : '');
+    // 页面只保留表格；「合计口径」「净差/毛少交」两行 hint 按业务要求删除（导出不动）。
+    return this._table(['规格', '条数', '饼数', '产出 kg', '订单 kg', '差'], rows);
   },
 
   /** ⑤ 其他候选方案：表格 + 点击行弹出预览（不再塞在规格汇总里） */
@@ -7539,8 +7801,9 @@ const RENDER = {
     const TOP = 10;
     const rows = list.slice(0, TOP).map((a, i) => ['<a href="#" data-alt="' + i + '">' + UI.esc(a.modeLabel) + '</a>',
       UI.fmt(a.totalOut, 1), UI.fmt(a.short, 1), UI.fmt(a.over, 1), String(a.K || '—'),
+      a.S === undefined || a.S === null ? '—' : String(a.S),
       String(a.rolls), String(a.totalCuts)]);
-    let html = this._table(['方案（点开预览）', '产出kg', '少交kg', '超交kg', '刀序K', '件数', '条数'], rows);
+    let html = this._table(['方案（点开预览）', '产出kg', '毛少交kg', '超交kg', '刀序K', '调刀S', '件数', '条数'], rows);
     html += '<div class="hint">共 <b>' + list.length + '</b> 个候选（按评分从好到差），当前显示前 '
       + Math.min(TOP, list.length) + ' 个；点击方案名查看明细。'
       + (list.length > TOP ? ' <a href="#" data-alt-all="1">查看全部 ' + list.length + ' 个</a>' : '') + '</div>';
@@ -7552,9 +7815,10 @@ const RENDER = {
     const list = res.alternatives || [];
     if (!list.length) return '<div class="hint">没有候选。</div>';
     const rows = list.map((a, i) => ['<a href="#" data-alt="' + i + '">' + (i + 1) + '. ' + UI.esc(a.modeLabel) + '</a>',
-      UI.fmt(a.totalOut, 1), UI.fmt(a.short, 1), UI.fmt(a.over, 1), String(a.K || '—'), String(a.rolls)]);
+      UI.fmt(a.totalOut, 1), UI.fmt(a.short, 1), UI.fmt(a.over, 1), String(a.K || '—'),
+      a.S === undefined || a.S === null ? '—' : String(a.S), String(a.rolls)]);
     return '<div class="hint">共 <b>' + list.length + '</b> 个候选，按评分从好到差；点任一行查看该方案明细。</div>'
-      + this._table(['方案', '产出kg', '少交kg', '超交kg', '刀序K', '件数'], rows);
+      + this._table(['方案', '产出kg', '毛少交kg', '超交kg', '刀序K', '调刀S', '件数'], rows);
   },
 
   /** 候选方案预览（弹窗内容） */
@@ -7597,7 +7861,7 @@ const RENDER = {
       + '</div>';
     return actions
       + '<div class="hint">' + UI.esc(a.modeLabel) + '：产出 ' + UI.fmt(a.totalOut, 1)
-      + 'kg / 少交 ' + UI.fmt(a.short, 1) + ' / 超交 ' + UI.fmt(a.over, 1) + '</div>'
+      + 'kg / 毛少交 ' + UI.fmt(a.short, 1) + ' / 超交 ' + UI.fmt(a.over, 1) + '</div>'
       + ((d.rolls || []).some((r) => r.unbalanced)
         ? '<div class="hint" style="color:var(--warn)">分段均衡：本方案含「退而求其次」分段（段间条数差已放宽，'
           + '见下方各件条数；再小差档在当前参数下无解）</div>' : '')
@@ -7650,13 +7914,9 @@ const RENDER = {
   },
 
   all(res) {
-    const unusedNote = res.unusedMothers && res.unusedMothers.length
-      ? '<div class="hint">少开卷：' + res.unusedMothers.length + ' 卷母卷未使用（'
-        + res.unusedMothers.map((u) => UI.fmt(u.W, 0) + 'mm×' + UI.fmt(u.M, 0) + 'kg').join('、') + '）</div>'
-      : '';
     const set = (id, html) => { const el = UI.$(id); if (el) el.innerHTML = html; };
     set('spTargets', this.targets(res));
-    set('spLayout', unusedNote + this.layout(res));
+    set('spLayout', this.layout(res));
     set('spSummary', this.summary(res));
     set('spAlts', this.alts(res));
     set('spDong', this.dong(res));
