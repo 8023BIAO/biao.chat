@@ -828,7 +828,7 @@ html[data-theme="dark"] #pane-plan .input-field input:focus,html[data-theme="dar
      JS ① 构建信息（构建脚本注入）
      ============================================================ -->
 <script>
-window.V3_BUILD = {"name":"排刀工具","version":"3.1.0","built":"2026-12-01","calcMd5":"782f3df6b79245bfd1b61195803d20d0","planMd5":"c15e545e148853d02ee79f61f854b163","planSize":390371};
+window.V3_BUILD = {"name":"排刀工具","version":"3.1.0","built":"2026-12-01","calcMd5":"782f3df6b79245bfd1b61195803d20d0","planMd5":"fd1a17a7fbc93af6992ad5ced27f6343","planSize":396124};
 </script>
 
 <!-- ============================================================
@@ -6406,13 +6406,16 @@ const PLAN = {
    *   ③ 少量组合交统一两维度评分比较；只增候选，不改已有选择逻辑。无回仓候选/无回仓开关时返回 null。
    * @returns {null|Array} 优于当前束结果才由调用方采用
    */
-  _concentratedPlans(inp, optsPerRoll, mwMax) {
+  _concentratedPlans(inp, optsPerRoll, mwMax, forcePerSpec, widthOnlyRet) {
     const N = (optsPerRoll || []).length;
     const p8On = !inp.returnMeterOn && inp.trimPolicy && inp.trimPolicy.kind !== 'zero' && Number(inp.trimPolicy.lo) > 0;
-    if (N < 2 || N > (p8On ? 12 : 6)) return null;
+    const perSpec = !!forcePerSpec || p8On;
+    if (N < 2 || N > (perSpec ? 12 : 6)) return null;
     if (!(inp.returnWidthOn || inp.returnMeterOn)) return null;
-    const hasRet = (o) => !!o && !o.skip && ((o.returnW || 0) > 0 || o.meterReturn);
-    const notRet = (o) => !!o && !o.skip && !hasRet(o);
+    const hasRet = widthOnlyRet
+      ? ((o) => !!o && !o.skip && (o.returnW || 0) > 0 && !o.meterReturn && !o.mixedReturn)
+      : ((o) => !!o && !o.skip && ((o.returnW || 0) > 0 || o.meterReturn));
+    const notRet = (o) => !!o && !o.skip && !((o.returnW || 0) > 0 || o.meterReturn || o.mixedReturn);
     if (!optsPerRoll.some((list) => list.some(hasRet))) return null;
     const specs = inp.specs || [];
     const orderAll = (inp.orders || []).reduce((a, v) => a + (Number(v) || 0), 0);
@@ -6498,8 +6501,8 @@ const PLAN = {
         states = keep;
         if (!states.length) break;
       }
-      if (p8On) {
-        // ②a P9：纯规格回仓 + 飞边带 → 末 1~2 件按逐规格缺口选。
+      if (perSpec) {
+        // ②a P9/P10：逐规格缺口末件选择（纯规格/混合共用；仅用于 forcePerSpec 的 alternative 或 p8On 主路径）。
         for (const st of states.slice(0, 12)) {
           const baseOut = st.out || {};
           const gap = specs.map((sp, si) => (Number((inp.orders || [])[si]) || 0) - (baseOut[sp] || 0));
@@ -6568,7 +6571,7 @@ const PLAN = {
     }
     // P8：规格回仓单可能完全没有“整切”候选（如 110.5×12 卷：每卷都只能靠回仓闭合）。
     // 此时上面的 fullChoices 为空，补一个“少开卷 + 每卷回仓”的集中候选，供 _pickConcentratedPlan 选择。
-    if (!best && p8On) {
+    if (!best && perSpec) {
       const retAll = retLists.map((l) => l[0]).filter(Boolean);
       const skips = inp.Ws.map((w, i) => ({ skip: true, out: {}, counts: {}, segments: [], cuts: 0, trim: 0, trimKg: 0,
         returnW: 0, returnKg: 0, k: 0, Worig: w, W: w, M: inp.Ms[i], MW: inp.Ms[i] / w }));
@@ -6599,7 +6602,79 @@ const PLAN = {
         }
       }
     }
-    return p8On ? (bestFit || best) : best;
+    return perSpec ? (bestFit || best) : best;
+  },
+
+  /**
+   * P10：混合回仓 / 默认0~10 的集中档 alternative（只用于⑤展示，不替换主结果）。
+   * 混合：先试 width/meter/mixed 全池；质量差则回退 width-only（label 仅规格回仓）。
+   * 默认0~10 纯规格：force per-spec + width-only 回仓池。
+   */
+  _makeP10Alt(inp, optsPerRoll, mw) {
+    const tp = inp.trimPolicy || {};
+    const lo = tp.kind === 'zero' ? 0 : (Number(tp.lo) || 0);
+    const mixedOn = !!(inp.returnWidthOn && inp.returnMeterOn);
+    const widthZeroOn = !!(inp.returnWidthOn && !inp.returnMeterOn && lo === 0);
+    if (!mixedOn && !widthZeroOn) return null;
+    // P10：混合集中档只对 4 卷及以上启用；3 卷单（C2/AB-B 已接受）保持 P9/P8 候选序，避免挤掉已接受 alt3。
+    if ((inp.Ws || []).length < 4) return null;
+    const orderAll = (inp.orders || []).reduce((a, v) => a + (Number(v) || 0), 0);
+    const qInfo = (ps) => {
+      const o = {};
+      let retN = 0;
+      for (const r of ps) {
+        if (!r || r.skip) continue;
+        if ((r.returnW || 0) > 0 || r.meterReturn) retN++;
+        for (const k in (r.out || {})) o[k] = (o[k] || 0) + r.out[k];
+      }
+      let dev = 0, maxRel = 0;
+      for (let i = 0; i < inp.specs.length; i++) {
+        const ord = Number(inp.orders[i]) || 0;
+        const d = Math.abs((o[inp.specs[i]] || 0) - ord);
+        if (d > Math.max(20, ord * 0.20)) return null;
+        dev += d;
+        maxRel = Math.max(maxRel, ord > 0 ? d / ord : 0);
+      }
+      // 0~10/混合集中档允许总偏差 ≤5%（否则不显示，回退/无候选）。
+      if (dev > Math.max(20, orderAll * 0.05)) return null;
+      return { out: o, retN, dev, maxRel };
+    };
+    const quality = (ps) => qInfo(ps);
+    const mkLabel = (ps) => {
+      const q = quality(ps); if (!q) return null;
+      let hasWidthRet = false, hasMeterRet = false, hasMixedRet = false;
+      for (const r of ps) {
+        if (!r || r.skip) continue;
+        if (r.mixedReturn) hasMixedRet = true;
+        if (r.meterReturn) hasMeterRet = true;
+        if ((r.returnW || 0) > 0 && !r.meterReturn && !r.mixedReturn) hasWidthRet = true;
+      }
+      const mixed = hasMixedRet || (hasWidthRet && hasMeterRet);
+      const mode = mixed ? '混合回仓' : (hasMeterRet ? '仅米数回仓' : '仅规格回仓');
+      const suffix = q.retN === 1 ? '最后1件' : (q.retN === 2 ? '最后2件' : '多件');
+      return '回仓集中（' + suffix + '·' + mode + '）';
+    };
+    let conc = null;
+    if (mixedOn) {
+      const pool = [];
+      for (const f2 of [true, false]) {
+        const c = this._concentratedPlans(inp, optsPerRoll, mw, f2, false);
+        if (c && quality(c)) pool.push(c);
+      }
+      // 逐规格最不偏（maxRel 优先），再总偏差。
+      if (pool.length) {
+        const qq = pool.map((c) => ({ c, q: quality(c) }));
+        qq.sort((a, b) => a.q.maxRel - b.q.maxRel || a.q.dev - b.q.dev);
+        conc = qq[0].c;
+      }
+      if (!conc) conc = this._concentratedPlans(inp, optsPerRoll, mw, true, true);
+    } else {
+      conc = this._concentratedPlans(inp, optsPerRoll, mw, true, true);
+    }
+    if (!conc || !quality(conc)) return null;
+    const label = mkLabel(conc);
+    if (!label) return null;
+    return { picks: conc, label };
   },
 
   /**
@@ -7642,6 +7717,23 @@ const PLAN = {
           }
         }
       } catch (e2) { /* 逐卷改进失败保持族最优 */ }
+      // P10：双回仓族结果也补“混合/仅规格集中档”alternative（只展示，不替换主结果）。
+      try {
+        const p10 = this._makeP10Alt(allInp, optsAll, mwAll);
+        if (p10) {
+          const ar = this._buildRes(allInp, p10.picks, p10.label);
+          let short = 0, over = 0;
+          for (let i = 0; i < inp.specs.length; i++) {
+            const d = (ar.out[inp.specs[i]] || 0) - (inp.orders[i] || 0);
+            if (d < 0) short += -d; else over += d;
+          }
+          best.alternatives = (best.alternatives || []).slice();
+          best.alternatives.push({ modeLabel: p10.label, totalOut: ar.totalOut,
+            short: Math.round(short * 10) / 10, over: Math.round(over * 10) / 10,
+            K: ar.K, S: ar.S, rolls: ar.rolls.length, totalCuts: ar.totalCuts,
+            detail: this._candDetail(ar), res: ar });
+        }
+      } catch (e3) { /* P10 集中 alternative 失败不影响族最优 */ }
     } catch (e) { /* 回仓集中失败保持族最优 */ }
     // 实际没有回仓时，不显示"混合回仓/仅米数回仓"这类误导标签
     // 族标签按“实际结果里真正用到的回仓方式”标注，避免纯宽度回仓却显示“混合”
@@ -7681,6 +7773,13 @@ const PLAN = {
       // 两维度评分 候选展示：家族比较会截断到前 12（按新两维度评分排序），半折/米数形态可能被截掉；
       // 这里补 1 个（只影响"其他候选方案"展示，不影响主结果选择），满足"半折候选在"的回归要求。
       const top = uniq.slice(0, 12);
+      // P10：混合/0~10 集中档只作 alternative，但不能被家族 top12 截掉；保留到尾部（不置顶）。
+      const p10Rows = uniq.filter((c) => /回仓集中.*(混合回仓|仅规格回仓|仅米数回仓)/.test(c.modeLabel || ''));
+      const p10Pick = p10Rows.find((c) => /混合回仓/.test(c.modeLabel || '')) || p10Rows[0];
+      if (p10Pick && top.indexOf(p10Pick) < 0) {
+        if (top.length >= 12) top[top.length - 1] = p10Pick;
+        else top.push(p10Pick);
+      }
       const isHalfRow = (c) => !!(c && c.detail && (c.detail.rolls || []).some((r) => r.meterFraction >= 0.40 && r.meterFraction <= 0.60));
       if (!top.some(isHalfRow)) {
         let h = uniq.find(isHalfRow);
@@ -7692,6 +7791,12 @@ const PLAN = {
           }
         }
         if (h) { if (top.length >= 12) top[top.length - 1] = h; else top.push(h); }
+      }
+      // P10 集中档不能被后续半折补位覆盖：再保一次（替换非半折槽，不置顶）。
+      if (p10Pick && top.indexOf(p10Pick) < 0) {
+        let slot = top.length - 1;
+        while (slot > 0 && isHalfRow(top[slot])) slot--;
+        if (top.length >= 12) top[slot] = p10Pick; else top.push(p10Pick);
       }
       best.alternatives = top;
     }
@@ -7941,6 +8046,13 @@ const PLAN = {
           const concRet = (concentratedAlt || []).filter((r) => r && !r.skip && ((r.returnW || 0) > 0 || r.meterReturn)).length;
           const concLabel = concRet === 1 ? '回仓集中（最后1件）' : (concRet === 2 ? '回仓集中（最后2件）' : '回仓集中');
           addAlt(concentratedAlt, concLabel);
+        }
+        // —— P10：混合回仓 / 默认 0~10 的集中档（只进⑤ alternative，不替换主结果）——
+        if (!inp._family) {
+          let mwP = 0;
+          for (let i = 0; i < N; i++) mwP = Math.max(mwP, inp.Ms[i] / inp.Ws[i]);
+          const p10 = this._makeP10Alt(inp, optsPerRoll, mwP);
+          if (p10) addAlt(p10.picks, p10.label);
         }
         // 候选按分数排名：最好的在最前
         {
