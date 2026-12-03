@@ -828,7 +828,7 @@ html[data-theme="dark"] #pane-plan .input-field input:focus,html[data-theme="dar
      JS ① 构建信息（构建脚本注入）
      ============================================================ -->
 <script>
-window.V3_BUILD = {"name":"排刀工具","version":"3.1.0","built":"2026-12-01","calcMd5":"782f3df6b79245bfd1b61195803d20d0","planMd5":"3a82c32642f53532f57a00e254a6de2c","planSize":386884};
+window.V3_BUILD = {"name":"排刀工具","version":"3.1.0","built":"2026-12-01","calcMd5":"782f3df6b79245bfd1b61195803d20d0","planMd5":"c15e545e148853d02ee79f61f854b163","planSize":390371};
 </script>
 
 <!-- ============================================================
@@ -6445,10 +6445,20 @@ const PLAN = {
         .sort((a, b) => a.d - b.d || String(a.o.key).localeCompare(String(b.o.key))).slice(0, 30).map((x) => x.o);
     });
     let best = null, bestScore = null;
+    let bestFit = null, bestFitDev = Infinity;
+    const specDevOfPicks = (picks) => {
+      const out = {};
+      for (const r of picks) if (r && !r.skip) for (const k in (r.out || {})) out[k] = (out[k] || 0) + r.out[k];
+      let d = 0;
+      for (let i = 0; i < specs.length; i++) d += Math.abs((out[specs[i]] || 0) - (Number((inp.orders || [])[i]) || 0));
+      return d;
+    };
     const tryPlan = (picks) => {
       if (picks.some((x) => !x)) return;
       const sc = this._picksScore(picks, inp, mwMax);
       if (!bestScore || this._cmpScore(sc, bestScore) < 0) { bestScore = sc; best = picks.slice(); }
+      const dev = specDevOfPicks(picks);
+      if (dev < bestFitDev - 1e-9) { bestFitDev = dev; bestFit = picks.slice(); }
     };
     for (const m of [1, 2]) {
       if (m >= N) continue;
@@ -6488,28 +6498,71 @@ const PLAN = {
         states = keep;
         if (!states.length) break;
       }
-      // ② 最后 m 卷用回仓候选按整单缺口选
-      for (const st of states.slice(0, 12)) {
-        let fullOut = 0;
-        for (const o of st.picks) fullOut += outKgOf(o);
-        const R = orderAll - fullOut;
-        const lastIdx = Array.from({ length: m }, (_, x) => N - m + x);
-        const build = (retPicks) => {
-          const picks = st.picks.concat(retPicks);
-          if (picks.length !== N) return;
-          tryPlan(picks);
-        };
-        if (m === 1) {
-          const c1 = fitRet(retLists[N - 1], R);
-          if (c1) build([c1]);
-        } else {
-          const rl0 = retLists[lastIdx[0]], rl1 = retLists[lastIdx[1]];
-          const c1 = fitRet(rl1, R / 2);
-          const c0 = fitRet(rl0, R - outKgOf(c1));
-          if (c0 && c1) build([c0, c1]);
-          const d0 = fitRet(rl0, R / 2);
-          const d1 = fitRet(rl1, R - outKgOf(d0));
-          if (d0 && d1) build([d0, d1]);
+      if (p8On) {
+        // ②a P9：纯规格回仓 + 飞边带 → 末 1~2 件按逐规格缺口选。
+        for (const st of states.slice(0, 12)) {
+          const baseOut = st.out || {};
+          const gap = specs.map((sp, si) => (Number((inp.orders || [])[si]) || 0) - (baseOut[sp] || 0));
+          const candDev = (o) => {
+            let d = 0;
+            for (let si = 0; si < specs.length; si++) d += Math.abs((o.out[specs[si]] || 0) - gap[si]);
+            return d;
+          };
+          const build = (retPicks) => {
+            const picks = st.picks.concat(retPicks);
+            if (picks.length !== N) return;
+            tryPlan(picks);
+          };
+          if (m === 1) {
+            const pool = retLists[N - 1] || [];
+            const cands = pool.slice().sort((a, b) => candDev(a.o) - candDev(b.o) || String(a.o.key).localeCompare(String(b.o.key)));
+            const totalGap = gap.reduce((a, b) => a + b, 0);
+            const byTotal = pool.slice().sort((a, b) => Math.abs(a.out - totalGap) - Math.abs(b.out - totalGap));
+            const picked = [];
+            const seenO = new Set();
+            for (const x of cands.concat(byTotal)) {
+              if (!x || !x.o || seenO.has(x.o.key)) continue;
+              seenO.add(x.o.key); picked.push(x.o);
+              if (picked.length >= 24) break;
+            }
+            for (const o of picked) build([o]);
+          } else {
+            const lastIdx = [N - 2, N - 1];
+            const list0 = retLists[lastIdx[0]] || [], list1 = retLists[lastIdx[1]] || [];
+            const dev0 = (o) => specs.reduce((a, sp, si) => a + Math.abs((o.out[sp] || 0) - gap[si]), 0);
+            const top0 = list0.slice().sort((a, b) => dev0(a.o) - dev0(b.o)).slice(0, 8);
+            for (const a of top0) {
+              const gap2 = specs.map((sp, si) => gap[si] - (a.o.out[sp] || 0));
+              const dev1 = (o) => specs.reduce((acc, sp, si) => acc + Math.abs((o.out[sp] || 0) - gap2[si]), 0);
+              const top1 = list1.slice().sort((x, y) => dev1(x.o) - dev1(y.o)).slice(0, 8);
+              for (const b of top1) build([a.o, b.o]);
+            }
+          }
+        }
+      } else {
+        // ②b P8 原逻辑（混合/米数模式保持不变）：末 m 件按总 kg 缺口就近。
+        for (const st of states.slice(0, 12)) {
+          let fullOut = 0;
+          for (const o of st.picks) fullOut += outKgOf(o);
+          const R = orderAll - fullOut;
+          const lastIdx = Array.from({ length: m }, (_, x) => N - m + x);
+          const build = (retPicks) => {
+            const picks = st.picks.concat(retPicks);
+            if (picks.length !== N) return;
+            tryPlan(picks);
+          };
+          if (m === 1) {
+            const c1 = fitRet(retLists[N - 1], R);
+            if (c1) build([c1]);
+          } else {
+            const rl0 = retLists[lastIdx[0]], rl1 = retLists[lastIdx[1]];
+            const c1 = fitRet(rl1, R / 2);
+            const c0 = fitRet(rl0, R - outKgOf(c1));
+            if (c0 && c1) build([c0, c1]);
+            const d0 = fitRet(rl0, R / 2);
+            const d1 = fitRet(rl1, R - outKgOf(d0));
+            if (d0 && d1) build([d0, d1]);
+          }
         }
       }
     }
@@ -6546,7 +6599,7 @@ const PLAN = {
         }
       }
     }
-    return best;
+    return p8On ? (bestFit || best) : best;
   },
 
   /**
@@ -7353,11 +7406,19 @@ const PLAN = {
     }
     // 10b) 分段均衡状态：出现「退而求其次」（段间条数差被放宽）的分段时留痕（⚠ 不红）
     {
-      const unb = (res.rolls || []).filter((r) => r && r.unbalanced && (r.segments || []).length > 1);
+      // P9：段间条数差 ≤3 现场确认可接受（如 13+16/差3），只在 >3 时提示。
+      const unb = (res.rolls || []).filter((r) => {
+        if (!r || !r.unbalanced || (r.segments || []).length < 2) return false;
+        const cs = (r.segments || []).map((sg) => sg.cuts);
+        const spread = r.segSpread !== undefined ? r.segSpread : (Math.max.apply(null, cs) - Math.min.apply(null, cs));
+        return spread > 3;
+      });
       if (unb.length) {
-        const txt = unb.map((r) => UI.fmt(r.Worig || r.W, 0) + 'mm 件 '
-          + (r.segments || []).map((sg) => sg.cuts).join('+')
-          + '（段间条数差 ' + (r.segSpread !== undefined ? r.segSpread : '?') + '）').join('；');
+        const txt = unb.map((r) => {
+          const cs = (r.segments || []).map((sg) => sg.cuts);
+          const spread = r.segSpread !== undefined ? r.segSpread : (Math.max.apply(null, cs) - Math.min.apply(null, cs));
+          return UI.fmt(r.Worig || r.W, 0) + 'mm 件 ' + cs.join('+') + '（段间条数差 ' + spread + '）';
+        }).join('；');
         mk(true, '分段均衡：' + txt + ' —— 更小条数差无解，已按差档逐条放宽（退而求其次，需确认）', true);
       }
     }
@@ -7876,7 +7937,11 @@ const PLAN = {
         };
         (this._lastBeamTop || []).forEach((ps) => addAlt(ps));
         for (const a of this._alternatives(inp, optsPerRoll, picks, 20)) addAlt(a.picks);
-        if (concentratedAlt) addAlt(concentratedAlt, '回仓集中（最后1件）');
+        if (concentratedAlt) {
+          const concRet = (concentratedAlt || []).filter((r) => r && !r.skip && ((r.returnW || 0) > 0 || r.meterReturn)).length;
+          const concLabel = concRet === 1 ? '回仓集中（最后1件）' : (concRet === 2 ? '回仓集中（最后2件）' : '回仓集中');
+          addAlt(concentratedAlt, concLabel);
+        }
         // 候选按分数排名：最好的在最前
         {
           let mwA = 0;
@@ -7915,11 +7980,6 @@ const PLAN = {
             detail: this._candDetail(ar), res: ar,
           };
         });
-        // P8：回仓集中档即使评分不靠前，也要在⑤前 10 行可见 → 置顶（候选总数不变）。
-        if (concentratedAlt) {
-          const ci = res.alternatives.findIndex((a) => /回仓集中/.test(a.modeLabel || ''));
-          if (ci > 0) res.alternatives.unshift(res.alternatives.splice(ci, 1)[0]);
-        }
       } catch (e) { res.alternatives = []; }
       const serious = res.checks.filter((c) => !c.ok && !c.warn);
       if (serious.length) res.planWarnings.push('自检有 ' + serious.length + ' 条需注意：' + serious.map((c) => c.text).join('；'));
@@ -8111,7 +8171,12 @@ const RENDER = {
     return actions
       + '<div class="hint">' + UI.esc(a.modeLabel) + '：产出 ' + UI.fmt(a.totalOut, 1)
       + 'kg / 毛少交 ' + UI.fmt(a.short, 1) + ' / 超交 ' + UI.fmt(a.over, 1) + '</div>'
-      + ((d.rolls || []).some((r) => r.unbalanced)
+      + ((d.rolls || []).some((r) => {
+        if (!r || !r.unbalanced || (r.segments || []).length < 2) return false;
+        const cs = (r.segments || []).map((sg) => sg.cuts);
+        const spread = r.segSpread !== undefined ? r.segSpread : (Math.max.apply(null, cs) - Math.min.apply(null, cs));
+        return spread > 3;
+      })
         ? '<div class="hint" style="color:var(--warn)">分段均衡：本方案含「退而求其次」分段（段间条数差已放宽，'
           + '见下方各件条数；再小差档在当前参数下无解）</div>' : '')
       + this._table(['项', '值', '项', '值', '项', '值', '项', '值'], pieRows)
