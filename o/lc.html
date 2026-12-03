@@ -828,7 +828,7 @@ html[data-theme="dark"] #pane-plan .input-field input:focus,html[data-theme="dar
      JS ① 构建信息（构建脚本注入）
      ============================================================ -->
 <script>
-window.V3_BUILD = {"name":"排刀工具","version":"3.1.0","built":"2026-12-01","calcMd5":"782f3df6b79245bfd1b61195803d20d0","planMd5":"83c83862e4bb676e53022734e3fac351","planSize":380545};
+window.V3_BUILD = {"name":"排刀工具","version":"3.1.0","built":"2026-12-01","calcMd5":"782f3df6b79245bfd1b61195803d20d0","planMd5":"3a82c32642f53532f57a00e254a6de2c","planSize":386884};
 </script>
 
 <!-- ============================================================
@@ -4169,6 +4169,12 @@ const ROLL = {
     const list = (specs || []).filter((x) => x > 0);
     if (!list.length) return [];
     const nodeCap = 80000;
+    // P8：规格回仓飞边 = 目标区间下限 lo（不是 0）；回仓宽 = W − usedW − lo。
+    const bandLo = (!cfg.band || cfg.band.zero) ? 0 : Math.max(0, Number(cfg.band.lo) || 0);
+    // P8 只对“纯规格回仓 + 飞边带下限>0”启用 lo 回仓候选；米数/双回仓/零飞边沿用旧通道，避免动已接受单。
+    const p8Lo = (!cfg.returnMeterOn && bandLo > 0) ? bandLo : 0;
+    const trimLo = p8Lo;
+    const maxStripW = Math.max(1, Number(cfg.maxStripW) || 1600);
     // P1：dev 改成 per-roll 目标（orders/rollCount，按 kg），并同时保留旧“整单 dev”候选。
     // 旧实现拿整单 1500kg 当目标，等于只挑“单卷产出最大”的 35×12+60×…；per-roll 目标
     // 才会把“配比贴近每卷 150kg”的刀序排上来。为了只加不删，这里跑两遍顺序（原顺序/大规格先填），
@@ -4219,12 +4225,34 @@ const ROLL = {
     const limit = Math.max(80, Number(cfg.autoReturnLimit) || 80);
     const picked = [];
     const seenPick = Object.create(null);
-    const addPick = (f) => {
+    const addPick = (f, cover) => {
       const key = JSON.stringify(f.counts) + '#' + Math.round(f.usedW * 10);
+      if (cover) f._p8Cover = 1;
       if (seenPick[key]) return;
       seenPick[key] = 1;
       picked.push(f);
     };
+    // P8：top-dev 偏向小目标；按 maxCutW 比例 + 条数档最小用宽补覆盖，
+    // 保证“最后一件小产出/集中回仓”候选（如 2155 的 68×10=680+lo）存在。
+    const feasibleW = (f) => f.usedW + trimLo <= maxStripW + 1e-6 && W - f.usedW - trimLo >= minReturn - 1e-6;
+    const addNearest = (target) => {
+      let best = null, bestD = Infinity, bestCuts = -1;
+      for (const f of found) {
+        if (!feasibleW(f)) continue;
+        const d = Math.abs(f.usedW - target);
+        if (d < bestD - 1e-9 || (Math.abs(d - bestD) <= 1e-9 && f.cuts > bestCuts)) { bestD = d; best = f; bestCuts = f.cuts; }
+      }
+      if (best) addPick(best, true);
+    };
+    if (p8Lo > 0) for (const r of [0.5, 0.67, 0.75, 1]) addNearest(maxCutW * r);
+    if (p8Lo > 0) for (const cMin of [5, 6, 8, 10, 12, 15, 18, cap]) {
+      let best = null, bestW = Infinity;
+      for (const f of found) {
+        if (f.cuts < cMin || !feasibleW(f)) continue;
+        if (f.usedW < bestW - 1e-9) { bestW = f.usedW; best = f; }
+      }
+      if (best) addPick(best, true);
+    }
     for (const f of byNew.slice(0, limit)) addPick(f);
     for (const f of byOld.slice(0, limit)) addPick(f);
     found.length = 0;
@@ -4234,13 +4262,25 @@ const ROLL = {
       if (out.length >= limit * 2) break;
       const cm = {};
       for (let i = 0; i < list.length; i++) if (f.counts[i]) cm[list[i]] = f.counts[i];
-      const key = JSON.stringify(cm) + '#' + Math.round(f.usedW);
-      if (seen[key]) continue;
-      seen[key] = 1;
-      const p = { counts: cm, addonCounts: {}, usedW: f.usedW, ownW: f.usedW, trim: 0, cuts: f.cuts,
-        seq: list.map((sp2, i) => (f.counts[i] ? sp2 + '×' + f.counts[i] : '')).filter(Boolean).join(' + ') };
-      const o = this._mk(W, M, 'autoret', [{ width: f.usedW, p }], {});
-      if (o.returnW >= minReturn - 1e-6) out.push(o);
+      const baseKey = JSON.stringify(cm) + '#' + Math.round(f.usedW);
+      const mkCand = (trimUse, width, tag) => {
+        const key = baseKey + '#' + Math.round(trimUse * 1000);
+        if (seen[key]) return;
+        seen[key] = 1;
+        const p = { counts: cm, addonCounts: {}, usedW: f.usedW, ownW: f.usedW, trim: trimUse, cuts: f.cuts,
+          seq: list.map((sp2, i) => (f.counts[i] ? sp2 + '×' + f.counts[i] : '')).filter(Boolean).join(' + ') };
+        const o = this._mk(W, M, 'autoret', [{ width, p }], {});
+        if (f._p8Cover) o._p8Cover = 1;
+        if (o.returnW >= minReturn - 1e-6 && width <= maxStripW + 1e-6) out.push(o);
+      };
+      // P8 主通道：飞边 = lo，段宽 = usedW+lo，回仓 = W−usedW−lo。
+      if (p8Lo > 0 && f.usedW + p8Lo <= maxStripW + 1e-6 && W - f.usedW - p8Lo >= minReturn - 1e-6) {
+        mkCand(p8Lo, f.usedW + p8Lo, 'lo');
+      }
+      // 旧 trim0 候选保留（lo>0 时后续飞边口径会把它过滤掉；只在 lo=0 时与主通道等价去重）。
+      if (W - f.usedW >= minReturn - 1e-6 && f.usedW <= maxStripW + 1e-6) {
+        mkCand(0, f.usedW, 'zero');
+      }
     }
     return out;
   },
@@ -5351,6 +5391,15 @@ const ROLL = {
       }
       return base;
     };
+    // P8：小用宽/集中回仓覆盖候选不能被 perRollLimit 截掉；最终最多额外保留这些 cover 候选。
+    const reserveCover = (base) => {
+      const has = new Set(base.map((o) => o.key));
+      for (const o of opts) {
+        if (!o._p8Cover || has.has(o.key)) continue;
+        base.push(o); has.add(o.key);
+      }
+      return base;
+    };
     // 有可搭规格时：按 k 分组保留多样性，避免某一 k（或含搭规格的候选）把其它整体挤掉；
     // 无搭规格时：直接按统一口径排序截断（保证排序口径统一）。
     const hasAddons = (c.addons || []).length > 0;
@@ -5390,7 +5439,7 @@ const ROLL = {
     };
     if (!hasAddons) {
       opts.sort((a, b) => sk(a) - sk(b) || a.trim - b.trim || b.cuts - a.cuts);
-      return ensureDiversity(withLegacy(opts.slice(0, limit)));
+      return ensureDiversity(withLegacy(reserveCover(opts.slice(0, limit))));
     }
     const byK = {};
     for (const o of opts) (byK[o.k] = byK[o.k] || []).push(o);
@@ -5401,7 +5450,7 @@ const ROLL = {
       picked.push.apply(picked, byK[k].slice(0, quota));
     }
     picked.sort((a, b) => sk(a) - sk(b) || a.trim - b.trim || b.cuts - a.cuts);
-    return ensureDiversity(withLegacy(picked.slice(0, limit)));
+    return ensureDiversity(withLegacy(reserveCover(picked.slice(0, limit))));
   },
 };
 
@@ -5769,7 +5818,14 @@ const PLAN = {
       orderedBySetup: true,     // 明细/CSV/XLSX 已按最少调刀顺序排列
       paperAllKg, paperTotalKg, piesPerCut: Math.max(1, Math.round(Number(inp.piesPerCut) || 2)), orderNo: inp.orderNo || '', returnKg, returnTotalW, mwMax,
       returnWidthKg, returnLengthKg, mixedReturnKg, mixedWidthKg, mixedLengthKg,
-      unusedMothers: skipped.map((r) => ({ W: r.Worig, M: r.M })),
+      unusedMothers: (() => {
+        const arr = [];
+        for (let i = 0; i < (allPicks || []).length; i++) {
+          const r = allPicks[i];
+          if (!r || r.skip) arr.push({ W: (r && r.Worig) || inp.Ws[i], M: (r && r.M) || inp.Ms[i] });
+        }
+        return arr;
+      })(),
       addonUsed: Object.keys(addonOut).some((k) => (addonOut[k] || 0) > 0),
       trimKg, capUsed: inp.capOverride || 22, maxStripW: inp.maxStripW, stackH,
       // A：回仓件数（宽度/米数；retPieces=去重后的回仓件总数，混合件只算 1 件）
@@ -6352,7 +6408,8 @@ const PLAN = {
    */
   _concentratedPlans(inp, optsPerRoll, mwMax) {
     const N = (optsPerRoll || []).length;
-    if (N < 2 || N > 6) return null;
+    const p8On = !inp.returnMeterOn && inp.trimPolicy && inp.trimPolicy.kind !== 'zero' && Number(inp.trimPolicy.lo) > 0;
+    if (N < 2 || N > (p8On ? 12 : 6)) return null;
     if (!(inp.returnWidthOn || inp.returnMeterOn)) return null;
     const hasRet = (o) => !!o && !o.skip && ((o.returnW || 0) > 0 || o.meterReturn);
     const notRet = (o) => !!o && !o.skip && !hasRet(o);
@@ -6453,6 +6510,39 @@ const PLAN = {
           const d0 = fitRet(rl0, R / 2);
           const d1 = fitRet(rl1, R - outKgOf(d0));
           if (d0 && d1) build([d0, d1]);
+        }
+      }
+    }
+    // P8：规格回仓单可能完全没有“整切”候选（如 110.5×12 卷：每卷都只能靠回仓闭合）。
+    // 此时上面的 fullChoices 为空，补一个“少开卷 + 每卷回仓”的集中候选，供 _pickConcentratedPlan 选择。
+    if (!best && p8On) {
+      const retAll = retLists.map((l) => l[0]).filter(Boolean);
+      const skips = inp.Ws.map((w, i) => ({ skip: true, out: {}, counts: {}, segments: [], cuts: 0, trim: 0, trimKg: 0,
+        returnW: 0, returnKg: 0, k: 0, Worig: w, W: w, M: inp.Ms[i], MW: inp.Ms[i] / w }));
+      for (let U = 2; U <= Math.min(6, N - 1); U++) {
+        const picks = skips.slice();
+        const rank = [];
+        for (let i = 0; i < N; i++) {
+          let mx = 0;
+          for (const x of retLists[i]) if (x.out > mx) mx = x.out;
+          rank.push({ i, mx });
+        }
+        rank.sort((a, b) => b.mx - a.mx);
+        const use = rank.slice(0, U);
+        const sumMx = use.reduce((a, x) => a + x.mx, 0) || 1;
+        for (const x of use) {
+          const R = orderAll * (x.mx / sumMx);
+          const opts = retLists[x.i];
+          let bo = null, bd = Infinity;
+          for (const o of opts) { const d = Math.abs(o.out - R); if (d < bd) { bd = d; bo = o.o; } }
+          if (bo) picks[x.i] = bo;
+        }
+        if (picks.filter((x, i) => x !== skips[i]).length !== U) continue;
+        const sc = this._picksScore(picks, inp, mwMax);
+        if (!best || (best._p8RetOnly && (sc.overAll || 0) + (sc.shortRaw || 0) < best._p8Dev)) {
+          picks._p8RetOnly = true;
+          picks._p8Dev = (sc.overAll || 0) + (sc.shortRaw || 0);
+          best = picks;
         }
       }
     }
@@ -6788,7 +6878,9 @@ const PLAN = {
 
   _pickConcentratedPlan(cands, inp) {
     const orderAll = (inp.orders || []).reduce((a, v) => a + (Number(v) || 0), 0);
-    const tolOut = Math.max(20, orderAll * 0.005);
+    const p8On = !inp.returnMeterOn && inp.trimPolicy && inp.trimPolicy.kind !== 'zero' && Number(inp.trimPolicy.lo) > 0;
+    // P8：仅“纯规格回仓 + 飞边带”启用新口径；米数/零飞边沿用旧集中口径，避免动已接受单。
+    const tolOut = p8On ? Math.max(20, orderAll * 0.02) : Math.max(20, orderAll * 0.005);
     const scored = [];
     const seen = Object.create(null);
     for (const ps of (cands || [])) {
@@ -6817,7 +6909,7 @@ const PLAN = {
       }
       return Math.max(1, n);
     };
-    const outDev = (x) => Math.abs((x.sc.overAll || 0) - (x.sc.shortRaw || 0));
+    const outDev = p8On ? ((x) => (x.sc.overAll || 0) + (x.sc.shortRaw || 0)) : ((x) => Math.abs((x.sc.overAll || 0) - (x.sc.shortRaw || 0)));
     let best = base;
     for (const x of scored) {
       // 只考虑"仍有回仓、但回仓件数更少（≥1）"的集中档：0 件回仓=回到整切档，不属于回仓集中
@@ -6825,8 +6917,8 @@ const PLAN = {
       if (xr < 1 || xr >= (best.sc.retPieces || 0)) continue;
       if (outDev(x) > outDev(base) + tolOut) continue;                          // 产出偏差不能变差
       if (x.retKg > base.retKg + 1) continue;                                   // 回仓量不能变多
-      // S/K/飞边不劣化硬约束：回仓集中不能靠多调刀/多刀序种数/多废边换（业务口径：时间与料都要保）
-      if ((x.sc.S || 0) > (base.sc.S || 0)) continue;
+      // K/飞边不劣化；P8 规格回仓不再把 S 做硬门槛（S 只按页面调刀权重进时间分排序）
+      if ((!p8On) && (x.sc.S || 0) > (base.sc.S || 0)) continue;
       if (Kof(x.ps) > Kof(base.ps)) continue;
       if ((x.sc.trimKg || 0) > (base.sc.trimKg || 0) + 20) continue;
       if ((x.sc.seriousShort || 0) > (base.sc.seriousShort || 0) + 10) continue;  // 严重少交不明显变差
@@ -7700,7 +7792,10 @@ const PLAN = {
         } catch (e) { /* 回退开卷尝试失败不影响主解 */ }
       }
       // —— 回仓集中（A 业务口径）：在「束结果 / 批次结果 / 由它们派生的集中形态」之间，
-      //    若存在回仓件数更少且不劣化（产出偏差/回仓量/S/严重少交）的方案，则采用之。
+      //    若存在回仓件数更少且不劣化（产出偏差/回仓量/严重少交）的方案，则采用之。
+      //    集中档即使没被选为主结果，也记下来进 ⑤ 候选展示。
+      const p8ConcOn = !inp.returnMeterOn && inp.trimPolicy && inp.trimPolicy.kind !== 'zero' && Number(inp.trimPolicy.lo) > 0;
+      let concentratedAlt = null;
       try {
         let mwC = 0;
         for (let i = 0; i < N; i++) mwC = Math.max(mwC, inp.Ms[i] / inp.Ws[i]);
@@ -7716,7 +7811,12 @@ const PLAN = {
         const conc2 = this._concentratedPlans(inp, optsPerRoll, mwC);
         if (conc2) cands.push(conc2);
         const pref = this._pickConcentratedPlan(cands, inp);
-        if (pref) picks = pref;
+        const retN = (ps) => (ps || []).filter((r) => r && !r.skip && ((r.returnW || 0) > 0 || r.meterReturn)).length;
+        if (p8ConcOn && conc2 && conc2 !== picks) concentratedAlt = conc2;
+        if (pref && pref !== picks) {
+          if (p8ConcOn && (!concentratedAlt || retN(pref) < retN(concentratedAlt))) concentratedAlt = pref;
+          picks = pref;
+        }
       } catch (e) { /* 集中候选失败不影响主解 */ }
       // —— 搜索退化修复（2026-12-01）：显式混合候选（全卷/少开卷 × 整切/半折回仓）按两维度比较，
       //    避免束搜索把"4 整 + 1 半 + 少开 1 卷"这类组合提前剪掉（5.5 案例主结果退化根因）。
@@ -7763,15 +7863,20 @@ const PLAN = {
         const bestKey = (picks || []).map((r) => (r && r.key) || 'skip').join('|');
         const altRows = [];
         const seenAlt = Object.create(null);
-        const addAlt = (ps) => {
+        const addAlt = (ps, label) => {
           if (!ps || ps.length !== N) return;
           const key = ps.map((r) => (r && r.key) || 'skip').join('|');
-          if (key === bestKey || seenAlt[key]) return;
-          seenAlt[key] = 1;
-          altRows.push({ picks: ps });
+          if (key === bestKey) return;
+          if (seenAlt[key]) {
+            if (label) { for (const row of altRows) if (row.picks === seenAlt[key]) row._label = label; }
+            return;
+          }
+          seenAlt[key] = ps;
+          altRows.push({ picks: ps, _label: label || null });
         };
-        (this._lastBeamTop || []).forEach(addAlt);
+        (this._lastBeamTop || []).forEach((ps) => addAlt(ps));
         for (const a of this._alternatives(inp, optsPerRoll, picks, 20)) addAlt(a.picks);
+        if (concentratedAlt) addAlt(concentratedAlt, '回仓集中（最后1件）');
         // 候选按分数排名：最好的在最前
         {
           let mwA = 0;
@@ -7801,15 +7906,20 @@ const PLAN = {
             const d = (out[inp.specs[i]] || 0) - inp.orders[i];
             if (d < 0) short += -d; else over += d;
           }
-          return { picks: row.picks, short: Math.round(short * 10) / 10, over: Math.round(over * 10) / 10 };
+          return { picks: row.picks, short: Math.round(short * 10) / 10, over: Math.round(over * 10) / 10, _label: row._label || null };
         });
         res.alternatives = alts.map((a) => {
-          const ar = this._buildRes(inp, a.picks, this._modeLabel(a.picks, N));
+          const ar = this._buildRes(inp, a.picks, a._label || this._modeLabel(a.picks, N));
           return { modeLabel: ar.modeLabel, totalOut: ar.totalOut, short: a.short, over: a.over,
             K: ar.K, S: ar.S, rolls: ar.rolls.length, totalCuts: ar.totalCuts,
             detail: this._candDetail(ar), res: ar,
           };
         });
+        // P8：回仓集中档即使评分不靠前，也要在⑤前 10 行可见 → 置顶（候选总数不变）。
+        if (concentratedAlt) {
+          const ci = res.alternatives.findIndex((a) => /回仓集中/.test(a.modeLabel || ''));
+          if (ci > 0) res.alternatives.unshift(res.alternatives.splice(ci, 1)[0]);
+        }
       } catch (e) { res.alternatives = []; }
       const serious = res.checks.filter((c) => !c.ok && !c.warn);
       if (serious.length) res.planWarnings.push('自检有 ' + serious.length + ' 条需注意：' + serious.map((c) => c.text).join('；'));
