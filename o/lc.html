@@ -828,7 +828,7 @@ html[data-theme="dark"] #pane-plan .input-field input:focus,html[data-theme="dar
      JS ① 构建信息（构建脚本注入）
      ============================================================ -->
 <script>
-window.V3_BUILD = {"name":"排刀工具","version":"3.1.0","built":"2026-12-01","calcMd5":"782f3df6b79245bfd1b61195803d20d0","planMd5":"fd1a17a7fbc93af6992ad5ced27f6343","planSize":396124};
+window.V3_BUILD = {"name":"排刀工具","version":"3.1.0","built":"2026-12-01","calcMd5":"782f3df6b79245bfd1b61195803d20d0","planMd5":"72ad972941a8e5b92d83c62e7076b6c6","planSize":397387};
 </script>
 
 <!-- ============================================================
@@ -5672,16 +5672,40 @@ const PLAN = {
     return changedAny;
   },
 
+  /** P11：候选预览深拷贝，供 P7 半拆分规则只改预览对象、不污染候选池 */
+  _cloneRollForDisplay(r) {
+    if (!r) return r;
+    const clone = Object.assign({}, r);
+    clone.out = Object.assign({}, r.out || {});
+    clone.addonOut = Object.assign({}, r.addonOut || {});
+    clone.counts = Object.assign({}, r.counts || {});
+    clone.addonCounts = Object.assign({}, r.addonCounts || {});
+    clone.segments = (r.segments || []).map((sg) => Object.assign({}, sg, {
+      counts: Object.assign({}, (sg && sg.counts) || {}),
+      addonCounts: Object.assign({}, (sg && sg.addonCounts) || {}),
+    }));
+    return clone;
+  },
+
   /** 组装结果对象（字段与旧版对齐，便于渲染/回归对比） */
   _buildRes(inp, allPicks, modeLabel, opt) {
     const skipped = allPicks.filter((r) => r && r.skip);
     let rolls = allPicks.filter((r) => r && !r.skip);
-    // 业务口径（分段均分补丁）：最终结果上再统一整理一次多段件的每规格条数分布；
-    // 只在 final（主结果）执行，且全局 S 不变差才采用；聚合值/飞边/回仓不变。
-    if (opt && opt.final) this._applyHalfSplitRule(rolls, inp);
-    // 两维度评分 推荐生产顺序：按 _minSetups 的前缀链顺序重排「件序 + 段序」
-    // （长刀序→短刀序，后段是前段前缀 = 一边固定、从另一侧减刀），明细/CSV/XLSX 都按此顺序输出。
-    rolls = this._orderRollsByChain(rolls);
+    // P11：候选预览需要跑 P7，但必须深拷贝，避免改到候选池共享的 roll/segments。
+    // 候选预览先按原 picks 的链序排好，再跑 P7：P7 只改段内分布，不应反过来改变件序，
+    // 否则预览第 2/3 件会互换，与现场现场顺序不一致。
+    if (opt && opt.final && opt.clone) {
+      rolls = rolls.map((r) => this._cloneRollForDisplay(r));
+      rolls = this._orderRollsByChain(rolls);
+      this._applyHalfSplitRule(rolls, inp);
+    } else {
+      // 业务口径（分段均分补丁）：最终结果上再统一整理一次多段件的每规格条数分布；
+      // 只在 final（主结果）执行，且全局 S 不变差才采用；聚合值/飞边/回仓不变。
+      if (opt && opt.final) this._applyHalfSplitRule(rolls, inp);
+      // 两维度评分 推荐生产顺序：按 _minSetups 的前缀链顺序重排「件序 + 段序」
+      // （长刀序→短刀序，后段是前段前缀 = 一边固定、从另一侧减刀），明细/CSV/XLSX 都按此顺序输出。
+      rolls = this._orderRollsByChain(rolls);
+    }
     const specs = inp.specs.slice();
     const orders = inp.orders.slice();
     const out = {}, tot = {}, pies = {}, addonOut = {}, addonTot = {}, addonPies = {};
@@ -6651,7 +6675,7 @@ const PLAN = {
       }
       const mixed = hasMixedRet || (hasWidthRet && hasMeterRet);
       const mode = mixed ? '混合回仓' : (hasMeterRet ? '仅米数回仓' : '仅规格回仓');
-      const suffix = q.retN === 1 ? '最后1件' : (q.retN === 2 ? '最后2件' : '多件');
+      const suffix = q.retN === 1 ? '1件回仓' : (q.retN === 2 ? '2件回仓' : '多件回仓');
       return '回仓集中（' + suffix + '·' + mode + '）';
     };
     let conc = null;
@@ -7721,7 +7745,7 @@ const PLAN = {
       try {
         const p10 = this._makeP10Alt(allInp, optsAll, mwAll);
         if (p10) {
-          const ar = this._buildRes(allInp, p10.picks, p10.label);
+          const ar = this._buildRes(allInp, p10.picks, p10.label, { final: true, clone: true });
           let short = 0, over = 0;
           for (let i = 0; i < inp.specs.length; i++) {
             const d = (ar.out[inp.specs[i]] || 0) - (inp.orders[i] || 0);
@@ -8044,7 +8068,7 @@ const PLAN = {
         for (const a of this._alternatives(inp, optsPerRoll, picks, 20)) addAlt(a.picks);
         if (concentratedAlt) {
           const concRet = (concentratedAlt || []).filter((r) => r && !r.skip && ((r.returnW || 0) > 0 || r.meterReturn)).length;
-          const concLabel = concRet === 1 ? '回仓集中（最后1件）' : (concRet === 2 ? '回仓集中（最后2件）' : '回仓集中');
+          const concLabel = concRet === 1 ? '回仓集中（1件回仓）' : (concRet === 2 ? '回仓集中（2件回仓）' : '回仓集中（多件回仓）');
           addAlt(concentratedAlt, concLabel);
         }
         // —— P10：混合回仓 / 默认 0~10 的集中档（只进⑤ alternative，不替换主结果）——
@@ -8086,7 +8110,7 @@ const PLAN = {
           return { picks: row.picks, short: Math.round(short * 10) / 10, over: Math.round(over * 10) / 10, _label: row._label || null };
         });
         res.alternatives = alts.map((a) => {
-          const ar = this._buildRes(inp, a.picks, a._label || this._modeLabel(a.picks, N));
+          const ar = this._buildRes(inp, a.picks, a._label || this._modeLabel(a.picks, N), { final: true, clone: true });
           return { modeLabel: ar.modeLabel, totalOut: ar.totalOut, short: a.short, over: a.over,
             K: ar.K, S: ar.S, rolls: ar.rolls.length, totalCuts: ar.totalCuts,
             detail: this._candDetail(ar), res: ar,
