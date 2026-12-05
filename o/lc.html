@@ -365,8 +365,15 @@ html[data-theme="dark"] #pane-plan{
 #pane-plan .check-list{ list-style: none; margin: 0; padding: 0; font-size: 13px; }
 #pane-plan .check-list li{ padding: 2px 0; }
 #pane-plan .check-list li .icon{ display: inline-block; width: 18px; }
+#pane-plan .check-list li.ok{ color: var(--ok); }
 #pane-plan .check-list li.warn{ color: var(--warn); }
 #pane-plan .check-list li.bad{ color: var(--danger); }
+#pane-plan .check-section{ margin: 0 0 8px; }
+#pane-plan .check-title{ font-size: 13px; font-weight: 600; padding: 2px 0 4px; border-bottom: 1px solid var(--border-color); }
+#pane-plan .check-pass .check-title{ color: var(--ok); }
+#pane-plan .check-warn .check-title{ color: var(--warn); }
+#pane-plan .check-bad .check-title{ color: var(--danger); }
+#pane-plan .check-sep{ border: 0; border-top: 1px solid var(--border-color); margin: 8px 0; }
 #pane-plan .ret-line{
   margin: 6px 0; padding: 6px 10px; border-radius: 8px;
   background: rgba(245, 158, 11, .16); border-left: 4px solid #f59e0b;
@@ -829,7 +836,7 @@ html[data-theme="dark"] #pane-plan .input-field input:focus,html[data-theme="dar
      JS ① 构建信息（构建脚本注入）
      ============================================================ -->
 <script>
-window.V3_BUILD = {"name":"排刀工具","version":"3.1.0","built":"2026-12-01","calcMd5":"782f3df6b79245bfd1b61195803d20d0","planMd5":"6ff5bbad9ef27e21d57f8f59ffa08469","planSize":399394,"planInlineSize":343128};
+window.V3_BUILD = {"name":"排刀工具","version":"3.1.0","built":"2026-12-01","calcMd5":"782f3df6b79245bfd1b61195803d20d0","planMd5":"111e72182ea4bc87255437a1b84a9f5f","planSize":405385,"planInlineSize":348832};
 </script>
 
 <!-- ============================================================
@@ -8374,12 +8381,147 @@ const RENDER = {
       + ((res.totalAddonPies || 0) > 0 ? '；含搭规格 ' + res.totalAddonPies + ' 饼' : '') + '</div>';
   },
 
+  /** P15：件号压缩：连续 1–3，不连续 1、3、5 */
+  _idsText(ids) {
+    const a = Array.from(new Set(ids.map((x) => Number(x)).filter((x) => x > 0))).sort((a, b) => a - b);
+    const parts = [];
+    for (let i = 0; i < a.length; i++) {
+      let j = i;
+      while (j + 1 < a.length && a[j + 1] === a[j] + 1) j++;
+      parts.push(i === j ? String(a[i]) : a[i] + '–' + a[j]);
+      i = j;
+    }
+    return parts.join('、');
+  },
+
+  /** P15：同值件列表压缩；entries=[{id,text}] */
+  _groupPieces(entries) {
+    const groups = [];
+    const map = Object.create(null);
+    for (const x of entries) {
+      const key = x.text;
+      if (!map[key]) { map[key] = { text: key, ids: [] }; groups.push(map[key]); }
+      map[key].ids.push(x.id);
+    }
+    if (!groups.length) return '';
+    if (groups.length === 1) {
+      return entries.length > 1 ? '共 ' + entries.length + ' 件均为 ' + groups[0].text
+        : '件' + this._idsText(groups[0].ids) + '：' + groups[0].text;
+    }
+    return groups.map((g) => '件' + this._idsText(g.ids) + '：' + g.text).join('；');
+  },
+
+  /** P15：仅展示层压缩重复件列表；判定/数据不变 */
+  _compactCheck(text, res) {
+    const t = String(text || '');
+    const specs = res.specs || [];
+    const mkEntries = (parts, re) => {
+      const out = [];
+      for (const p of parts) {
+        const m = String(p).trim().match(re);
+        if (!m) return null;
+        out.push({ id: Number(m[1]), text: m[2] });
+      }
+      return out;
+    };
+    let m = t.match(/^(整卷总飞边在 .*?（)(.*)(）.*)$/);
+    if (m) {
+      const e = mkEntries(m[2].split('，'), /^件(\d+)\s*:\s*(.+)$/);
+      if (e) return m[1] + this._groupPieces(e) + m[3];
+    }
+    m = t.match(/^(整卷总飞边要求 [^：]+：)(.*?)(（.*）)$/);
+    if (m) {
+      const e = mkEntries(m[2].split('，'), /^件(\d+)\s*:\s*(.+)$/);
+      if (e) return m[1] + this._groupPieces(e) + m[3];
+    }
+    m = t.match(/^(飞边各段值：)(.*?)(（判定.*）)$/);
+    if (m) {
+      const e = mkEntries(m[2].split('、'), /^件(\d+)（(.*)）$/);
+      if (e) return m[1] + this._groupPieces(e) + m[3];
+    }
+    m = t.match(/^(回退开卷：)(.*?)( ——.*)$/);
+    if (m) {
+      const e = [];
+      for (const p of m[2].split('；')) {
+        const q = String(p).trim().match(/^件(\d+)（((?:.|\n)+?)）(超界飞边 .+)$/);
+        if (!q) { e.length = 0; break; }
+        e.push({ id: Number(q[1]), text: '（' + q[2] + '）' + q[3] });
+      }
+      if (e.length) return m[1] + this._groupPieces(e) + m[3];
+    }
+    m = t.match(/^(少开卷：)(\d+) 卷未使用（(.*)）$/);
+    if (m) {
+      const groups = [];
+      const map = Object.create(null);
+      for (const p of m[3].split('、')) {
+        const s = p.trim(); if (!s) continue;
+        if (!map[s]) { map[s] = { text: s, n: 0 }; groups.push(map[s]); }
+        map[s].n++;
+      }
+      const txt = groups.length === 1 ? '共 ' + groups[0].n + ' 卷均为 ' + groups[0].text
+        : groups.map((g) => g.text + (g.n > 1 ? ' ×' + g.n : '')).join('、');
+      return m[1] + m[2] + ' 卷未使用（' + txt + '）';
+    }
+    m = t.match(/^(米数回仓：)(\d+) 件（(.*)）(；.*)?$/);
+    if (m) {
+      const rolls = (res.rolls || []).filter((r) => r && r.meterReturn);
+      const parts = m[3].split('；');
+      if (parts.length === rolls.length) {
+        const e = parts.map((p, i) => ({ id: i + 1, text: String(p).trim() })).map((x) => ({ id: res.rolls.indexOf(rolls[x.id - 1]) + 1, text: x.text }));
+        return m[1] + m[2] + ' 件（' + this._groupPieces(e) + '）' + (m[4] || '');
+      }
+    }
+    m = t.match(/^(半轴回仓：)(\d+) 件（(.*)）$/);
+    if (m) {
+      const rolls = (res.rolls || []).filter((r) => r && r.halfAxis);
+      const parts = m[3].split('；');
+      if (parts.length === rolls.length) {
+        const e = parts.map((p, i) => ({ id: res.rolls.indexOf(rolls[i]) + 1, text: String(p).trim() }));
+        return m[1] + m[2] + ' 件（' + this._groupPieces(e) + '）';
+      }
+    }
+    m = t.match(/^(分段均衡：)(.*?)( ——.*)$/);
+    if (m) {
+      const rolls = (res.rolls || []).filter((r) => {
+        if (!r || !r.unbalanced || (r.segments || []).length < 2) return false;
+        const cs = (r.segments || []).map((sg) => sg.cuts);
+        const sp = r.segSpread !== undefined ? r.segSpread : (Math.max.apply(null, cs) - Math.min.apply(null, cs));
+        return sp > 3;
+      });
+      const parts = m[2].split('；');
+      if (parts.length === rolls.length) {
+        const e = parts.map((p, i) => ({ id: res.rolls.indexOf(rolls[i]) + 1, text: String(p).trim() }));
+        return m[1] + this._groupPieces(e) + m[3];
+      }
+    }
+    return t;
+  },
+
   checks(res) {
-    return '<ul class="check-list">' + res.checks.map((c) => {
-      const icon = c.ok ? (c.warn ? '⚠' : '✓') : '✗';
-      const cls = c.ok ? (c.warn ? 'warn' : 'ok') : 'bad';
-      return '<li class="' + cls + '"><span class="icon">' + icon + '</span>' + UI.esc(c.text) + '</li>';
-    }).join('') + '</ul>';
+    const all = res.checks || [];
+    const pass = all.filter((c) => c.ok && !c.warn);
+    const warn = all.filter((c) => c.ok && c.warn);
+    const bad = all.filter((c) => !c.ok);
+    const sections = [
+      { key: 'pass', title: '✓ 质检通过', cls: 'check-pass', list: pass },
+      { key: 'warn', title: '⚠ 需确认', cls: 'check-warn', list: warn },
+      { key: 'bad', title: '✗ 异常', cls: 'check-bad', list: bad },
+    ];
+    let html = '';
+    let drawn = 0;
+    for (const g of sections) {
+      if (!g.list.length) continue;
+      if (drawn > 0) html += '<hr class="check-sep">';
+      drawn++;
+      html += '<section class="check-section ' + g.cls + '"><div class="check-title">'
+        + g.title + '（' + g.list.length + ' 项）</div><ul class="check-list">'
+        + g.list.map((c) => {
+          const icon = c.ok ? (c.warn ? '⚠' : '✓') : '✗';
+          const cls = c.ok ? (c.warn ? 'warn' : 'ok') : 'bad';
+          return '<li class="' + cls + '"><span class="icon">' + icon + '</span>' + UI.esc(this._compactCheck(c.text, res)) + '</li>';
+        }).join('') + '</ul></section>';
+    }
+    return html;
   },
 
   all(res) {
