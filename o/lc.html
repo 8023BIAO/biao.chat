@@ -128,7 +128,7 @@ button{font-family:inherit}
 .btn-ghost:focus-visible{outline:2px solid var(--color-blue);outline-offset:2px}
 .theme-toggle{min-width:76px;justify-content:center}
 
-/* ===== 主导航（5 Tab） ===== */
+/* ===== 主导航（4 Tab） ===== */
 .tabs{
   position:relative;display:flex;gap:2px;align-items:stretch;
   padding:0 12px;background:var(--color-card);border-bottom:1px solid var(--color-border);
@@ -150,28 +150,6 @@ button{font-family:inherit}
 /* ===== 主体 / 卡片 ===== */
 .wrap{max-width:1200px;margin:0 auto;padding:12px}
 .pane[hidden]{display:none}
-
-/* ===== 演示 Tab（懒加载 iframe：首屏不创建、不预取，首次点开才请求 demo.html） ===== */
-.pane-demo{display:flex;flex-direction:column;gap:8px}
-.demo-bar{display:flex;align-items:center;gap:10px;flex-wrap:wrap;padding:0 2px}
-.demo-bar-title{font-size:14px;font-weight:600;color:var(--color-text)}
-.demo-bar-hint{font-size:12px;color:var(--color-text-2)}
-.demo-bar .btn{margin-left:auto}
-.demo-stage{
-  position:relative;overflow:hidden;height:calc(100vh - 166px);min-height:420px;
-  background:var(--color-card);border:1px solid var(--color-border);border-radius:var(--radius-card);
-  box-shadow:var(--shadow-card);
-}
-.demo-frame{position:absolute;top:0;left:0;width:100%;height:100%;border:0;display:block;background:var(--color-bg)}
-.demo-overlay{
-  position:absolute;top:0;left:0;right:0;bottom:0;display:flex;flex-direction:column;
-  align-items:center;justify-content:center;gap:8px;padding:16px;text-align:center;
-  font-size:13px;color:var(--color-text-2);background:var(--color-card);
-  z-index:2;   /* P18b：iframe 后插入且无 z-index，占位必须显式压在其上（慢加载/失败重试可见可点） */
-}
-.demo-error-title{margin:0;font-size:14px;font-weight:600;color:var(--color-text)}
-.demo-error-tip{margin:0;font-size:12px}
-.demo-error .btn{margin-top:4px}
 .card{
   background:var(--color-card);border:1px solid var(--color-border);border-radius:var(--radius-card);
   box-shadow:var(--shadow-card);padding:var(--space-card);margin-bottom:12px;
@@ -301,8 +279,6 @@ details.fold .fold-body{padding-top:10px}
   .tier-value{font-size:18px}
   .result-block{margin-top:14px;padding-top:12px}
   .param-actions .btn{width:100%}
-  .demo-stage{height:calc(100vh - 150px);min-height:340px}
-  .demo-bar-hint{font-size:11.5px}
 }
 
 .gh-link{display:inline-flex;align-items:center;justify-content:center;width:34px;height:34px;margin-left:auto;margin-right:6px;border-radius:8px;color:var(--color-text-2);text-decoration:none;transition:background .15s,color .15s}
@@ -433,13 +409,12 @@ html[data-theme="dark"] #pane-plan .input-field input:focus,html[data-theme="dar
   <button type="button" class="btn-ghost theme-toggle" id="themeBtn" aria-pressed="false" aria-label="切换主题">◐ 深色</button>
 </header>
 
-<!-- ================= 主导航（5 Tab） ================= -->
+<!-- ================= 主导航（4 Tab） ================= -->
 <nav class="tabs" role="tablist" aria-label="功能模块" id="mainTabs">
   <button type="button" class="tab" role="tab" data-tab="plan" id="tab-plan" aria-selected="true" aria-controls="pane-plan" tabindex="0">排刀</button>
   <button type="button" class="tab" role="tab" data-tab="length" id="tab-length" aria-selected="false" aria-controls="pane-length" tabindex="-1">长度</button>
   <button type="button" class="tab" role="tab" data-tab="diameter" id="tab-diameter" aria-selected="false" aria-controls="pane-diameter" tabindex="-1">直径</button>
   <button type="button" class="tab" role="tab" data-tab="deduction" id="tab-deduction" aria-selected="false" aria-controls="pane-deduction" tabindex="-1">扣重</button>
-  <button type="button" class="tab" role="tab" data-tab="demo" id="tab-demo" aria-selected="false" aria-controls="pane-demo" tabindex="-1">演示</button>
 </nav>
 
 <main class="wrap">
@@ -852,26 +827,6 @@ html[data-theme="dark"] #pane-plan .input-field input:focus,html[data-theme="dar
         </div>
       </div>
     </article>
-  </section>
-
-  <!-- ============================================================
-       Tab 5 · 演示（首屏只占位不预取；第一次点开才创建 iframe 并请求 demo.html）
-       ============================================================ -->
-  <section class="pane pane-demo" id="pane-demo" role="tabpanel" aria-labelledby="tab-demo" hidden>
-    <div class="demo-bar">
-      <span class="demo-bar-title">产品演示</span>
-      <span class="demo-bar-hint">163 秒动画；首次打开本页签时加载，之后本会话直接复用已加载内容</span>
-      <button type="button" class="btn btn-secondary btn-sm" id="demoFullBtn" hidden>全屏</button>
-    </div>
-    <div class="demo-stage" id="demoStage">
-      <div class="demo-overlay demo-note" id="demoNote">演示在第一次打开本页签时加载，加载完成后自动开始播放；页面首屏不会预先请求演示文件。</div>
-      <div class="demo-overlay demo-loading" id="demoLoading" hidden>演示加载中…</div>
-      <div class="demo-overlay demo-error" id="demoError" hidden>
-        <p class="demo-error-title">演示加载失败</p>
-        <p class="demo-error-tip">请确认 demo.html 与本页面放在同一目录，然后重试。</p>
-        <button type="button" class="btn btn-secondary btn-sm" id="demoRetryBtn">重试</button>
-      </div>
-    </div>
   </section>
 
 </main>
@@ -1646,8 +1601,8 @@ window.V3_BUILD = {"name":"排刀工具","version":"3.1.0","built":"2026-12-01",
     }
   };
 
-  /* ---------------- 主导航 5 Tab ---------------- */
-  var MAIN = ['plan', 'length', 'diameter', 'deduction', 'demo'];
+  /* ---------------- 主导航 4 Tab ---------------- */
+  var MAIN = ['plan', 'length', 'diameter', 'deduction'];
   var currentTab = 'plan';
   function tabEls() { return Array.prototype.slice.call(document.querySelectorAll('#mainTabs .tab')); }
   function activateTab(name, focus) {
@@ -2124,211 +2079,7 @@ window.V3_BUILD = {"name":"排刀工具","version":"3.1.0","built":"2026-12-01",
 </script>
 
 <!-- ============================================================
-     JS ⑧ 演示模块 IIFE（懒加载 iframe：首次点开才创建并请求 demo.html）
-     ============================================================ -->
-<script id="v3-demo">
-(function () {
-  'use strict';
-  var Shell = window.V3Shell;
-  if (!Shell) return;
-  var DEMO_SRC = 'demo.html?v=20261205-b82f21cc';
-  var WATCHDOG_MS = 20000;          /* load 看门狗：iframe 20s 无成功 load → 失败 */
-  var PREFLIGHT_TIMEOUT_MS = 10000; /* HTTP HEAD 预检超时 → 失败 */
-  var frame = null;
-  var watchdog = null;
-  var preflightTimer = null;
-  var preflightAbort = null;
-  var loadSeq = 0;
-  var stage = null, note = null, loading = null, errorBox = null, fullBtn = null;
-
-  function $(id) { return document.getElementById(id); }
-  function show(el, on) { if (el) el.hidden = !on; }
-  function isHttp() { return location.protocol === 'http:' || location.protocol === 'https:'; }
-
-  function clearWatchdog() {
-    if (watchdog === null) return;
-    clearTimeout(watchdog);
-    watchdog = null;
-  }
-
-  function abortPreflight() {
-    if (preflightTimer !== null) { clearTimeout(preflightTimer); preflightTimer = null; }
-    if (preflightAbort) { try { preflightAbort.abort(); } catch (e) { /* 忽略 */ } preflightAbort = null; }
-  }
-
-  /* 只切换三种状态：loading（加载中）/ ready（已加载）/ error（失败，可重试） */
-  function setView(name) {
-    show(loading, name === 'loading');
-    show(errorBox, name === 'error');
-    show(fullBtn, !!frame && name !== 'error');
-  }
-
-  /* 失败统一入口：HTTP 预检失败 / onLoad 校验失败 / 网络 error / 看门狗超时都走这里 */
-  function fail() {
-    loadSeq++;
-    clearWatchdog();
-    abortPreflight();
-    setView('error');
-  }
-
-  /* load 后校验：demo.html 脚本末尾置 window.__ready=true（真内容标记）；
-   * 同源可读 DOM 时再排除 404/浏览器错误页；file:// 不透明源读不到时按 load 成功处理。
-   * 返回 ok / bad（确定失败）/ blank（清 src 的过渡导航，忽略）/ unknown（无法校验，信任 load） */
-  function verifyLoaded() {
-    var win = null;
-    try { win = frame.contentWindow; } catch (e) { return 'unknown'; }
-    if (!win) return 'unknown';
-    try { if (win.__ready === true) return 'ok'; } catch (e) { return 'unknown'; }
-    var doc = null;
-    try { doc = frame.contentDocument; } catch (e) { return 'unknown'; }
-    if (!doc) return 'unknown';
-    try {
-      var href = (doc.location && doc.location.href) || '';
-      if (href === 'about:blank' || href === '') return 'blank';
-      var title = doc.title || '';
-      var text = (doc.body && doc.body.textContent || '').slice(0, 300);
-      if (/^(404|error|not found)|\b404\b|ERR_|无法访问/i.test(title + ' ' + text)) return 'bad';
-      if (/卷纸计算/.test(title)) return 'ok';
-      if (doc.querySelector && doc.querySelector('canvas, #stage, #subs, #labels')) return 'ok';
-      if (!doc.body || doc.body.childElementCount === 0) return 'blank';
-      return 'bad';
-    } catch (e) { return 'unknown'; }
-  }
-
-  function onLoad() {
-    /* 重试时先把 src 清空（about:blank）再赋值，过渡导航的 load 事件忽略 */
-    if (!frame || frame.getAttribute('src') !== DEMO_SRC) return;
-    var verdict = verifyLoaded();
-    if (verdict === 'blank') return;      /* about:blank 过渡，继续等真正 load（看门狗仍在） */
-    if (verdict === 'bad') { fail(); return; }
-    clearWatchdog();
-    setView('ready');
-  }
-
-  function onError() { fail(); }
-
-  /* HTTP 下加载前 HEAD 预检：404/网络异常 → 失败态，不创建/不标记 ready；
-   * file:// 下 fetch 被拦，跳过预检直接加载（保留 onLoad 校验与看门狗）。
-   * 回调：false=确定失败；null=可继续加载（2xx，或服务器不支持 HEAD 交给 onLoad 校验） */
-  function preflight(cb) {
-    if (!isHttp() || typeof fetch !== 'function') { cb(null); return; }
-    var done = false;
-    var ctrl = null;
-    try { ctrl = window.AbortController ? new AbortController() : null; } catch (e) { ctrl = null; }
-    preflightAbort = ctrl;
-    preflightTimer = setTimeout(function () {
-      if (done) return;
-      done = true; preflightTimer = null;
-      if (ctrl) { try { ctrl.abort(); } catch (e) { /* 忽略 */ } }
-      preflightAbort = null;
-      cb(false);
-    }, PREFLIGHT_TIMEOUT_MS);
-    function finish(ok) {
-      if (done) return;
-      done = true;
-      if (preflightTimer !== null) { clearTimeout(preflightTimer); preflightTimer = null; }
-      preflightAbort = null;
-      cb(ok);
-    }
-    var opts = { method: 'HEAD', cache: 'no-store' };
-    if (ctrl) opts.signal = ctrl.signal;
-    try {
-      fetch(DEMO_SRC, opts).then(function (res) {
-        if (!res) { finish(false); return; }
-        if (res.ok) { finish(null); return; }
-        /* 部分静态服务器不支持 HEAD（405/501）：不能误判失败，交给 onLoad 内容校验 */
-        if (res.status === 405 || res.status === 501) { finish(null); return; }
-        finish(false);
-      }).catch(function () { finish(false); });
-    } catch (e) { finish(false); }
-  }
-
-  function loadDemo(force) {
-    if (!frame) return;
-    var seq = ++loadSeq;
-    clearWatchdog();
-    abortPreflight();
-    setView('loading');
-    preflight(function (blocked) {
-      if (seq !== loadSeq || !frame) return;
-      if (blocked === false) { fail(); return; }
-      if (force) frame.removeAttribute('src');
-      frame.src = DEMO_SRC;
-      /* 兜底：长时间没有 load 事件（例如服务器挂起）按失败处理，给重试入口 */
-      watchdog = setTimeout(function () { if (seq === loadSeq) fail(); }, WATCHDOG_MS);
-    });
-  }
-
-  function createFrame() {
-    frame = document.createElement('iframe');
-    frame.id = 'demoFrame';
-    frame.className = 'demo-frame';
-    frame.title = '产品演示（163 秒）';
-    frame.setAttribute('allow', 'autoplay; fullscreen; encrypted-media');
-    frame.setAttribute('allowfullscreen', '');
-    frame.addEventListener('load', onLoad);
-    frame.addEventListener('error', onError);
-    stage.appendChild(frame);
-    show(note, false);
-    loadDemo(false);
-  }
-
-  /* 第一次激活「演示」Tab 时调用；已有 iframe 则复用，不重建、不重新请求 */
-  function ensureLoaded() {
-    if (frame) return;
-    if (!stage) {
-      stage = $('demoStage');
-      note = $('demoNote');
-      loading = $('demoLoading');
-      errorBox = $('demoError');
-      fullBtn = $('demoFullBtn');
-    }
-    if (!stage) return;
-    createFrame();
-  }
-
-  /* 外壳激活 Tab 时会回调 refresh；只有当前 Tab 是演示才真正开始加载，
-   * 首屏（排刀 Tab）与其它 Tab 的 refresh 不触发演示请求。 */
-  function refresh() {
-    if (Shell.currentTab() !== 'demo') return;
-    ensureLoaded();
-  }
-
-  function retry() {
-    if (!frame) { ensureLoaded(); return; }
-    loadDemo(true);   /* 重试重新预检 + 重新加载 */
-  }
-
-  function fullscreen() {
-    if (!frame) return;
-    var doc = document;
-    var active = doc.fullscreenElement || doc.webkitFullscreenElement || doc.msFullscreenElement;
-    try {
-      if (active) {
-        var exit = doc.exitFullscreen || doc.webkitExitFullscreen || doc.msExitFullscreen;
-        if (!exit) return;
-        var p = exit.call(doc);
-        if (p && p.catch) p.catch(function () {});
-        return;
-      }
-      var req = frame.requestFullscreen || frame.webkitRequestFullscreen || frame.msRequestFullscreen;
-      if (!req) return;
-      var q = req.call(frame);
-      if (q && q.catch) q.catch(function () {});
-    } catch (e) { /* 浏览器拒绝全屏时不影响演示继续播放 */ }
-  }
-
-  var retryBtn = $('demoRetryBtn');
-  if (retryBtn) retryBtn.addEventListener('click', retry);
-  var fsBtn = $('demoFullBtn');
-  if (fsBtn) fsBtn.addEventListener('click', fullscreen);
-
-  Shell.register('demo', { refresh: refresh, retry: retry, fullscreen: fullscreen, hasFrame: function () { return !!frame; } });
-})();
-</script>
-
-<!-- ============================================================
-     JS ⑨ 启动 IIFE（统一编排，避免各模块互相调用）
+     JS ⑧ 启动 IIFE（统一编排，避免各模块互相调用）
      ============================================================ -->
 <script id="v3-boot">
 (function () {
@@ -2345,7 +2096,7 @@ window.V3_BUILD = {"name":"排刀工具","version":"3.1.0","built":"2026-12-01",
 </script>
 
 <!-- ============================================================
-     JS ⑩ 排刀引擎 + 排刀页交互（IIFE 隔离；样式作用域 #pane-plan）
+     JS ⑨ 排刀引擎 + 排刀页交互（IIFE 隔离；样式作用域 #pane-plan）
      ============================================================ -->
 <script id="v3-plan-v2">
 (function () {
