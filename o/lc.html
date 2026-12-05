@@ -354,12 +354,12 @@ html[data-theme="dark"] #pane-plan{
   background: var(--module-bg); color: var(--text-color); font-size: 13px; cursor: pointer;
 }
 #pane-plan .sub-btn:disabled{ opacity: .5; cursor: default; }
-#pane-plan .modal-mask{ position: fixed; inset: 0; background: rgba(0,0,0,.45); display: flex; align-items: center; justify-content: center; z-index: 50; padding: 16px; }
+#pane-plan .modal-mask{ position: fixed; inset: 0; background: rgba(0,0,0,.45); display: flex; align-items: center; justify-content: center; z-index: 50; padding: 16px; touch-action: none; }
 #pane-plan .modal-mask[hidden]{ display: none; }
 #pane-plan .modal-box{ background: var(--module-bg, #fff); color: var(--text-color, #222); border-radius: 12px; max-width: 92vw; max-height: 82vh; width: 860px; display: flex; flex-direction: column; overflow: hidden; }
 #pane-plan .modal-head{ display: flex; align-items: center; justify-content: space-between; gap: 10px; padding: 10px 14px; border-bottom: 1px solid var(--border-color, #ddd); }
 #pane-plan .modal-head .sub-btn{ flex: 0 0 auto; padding: 4px 10px; }
-#pane-plan .modal-body{ padding: 10px 14px; overflow: auto; }
+#pane-plan .modal-body{ padding: 10px 14px; overflow: auto; overscroll-behavior: contain; -webkit-overflow-scrolling: touch; touch-action: pan-y; }
 #pane-plan tr.alt-row{ cursor: pointer; }
 #pane-plan tr.alt-row:hover{ background: rgba(64,120,255,.08); }
 #pane-plan .check-list{ list-style: none; margin: 0; padding: 0; font-size: 13px; }
@@ -829,7 +829,7 @@ html[data-theme="dark"] #pane-plan .input-field input:focus,html[data-theme="dar
      JS ① 构建信息（构建脚本注入）
      ============================================================ -->
 <script>
-window.V3_BUILD = {"name":"排刀工具","version":"3.1.0","built":"2026-12-01","calcMd5":"782f3df6b79245bfd1b61195803d20d0","planMd5":"16558d4974e2fb4a9f9e54cddac4a766","planSize":398264,"planInlineSize":342154};
+window.V3_BUILD = {"name":"排刀工具","version":"3.1.0","built":"2026-12-01","calcMd5":"782f3df6b79245bfd1b61195803d20d0","planMd5":"6ff5bbad9ef27e21d57f8f59ffa08469","planSize":399394,"planInlineSize":343128};
 </script>
 
 <!-- ============================================================
@@ -8240,12 +8240,30 @@ const RENDER = {
     return this._table(['规格', '条数', '饼数', '产出 kg', '订单 kg', '差'], rows);
   },
 
+  /** P14：候选是否有飞边回退（仅展示层判定） */
+  candHasTrimOOB(a) {
+    const r = a && a.res;
+    if (!r) return false;
+    if ((r.trimOutOfBandCount || 0) > 0) return true;
+    return (r.rolls || []).some((x) => !!(x && x.trimOutOfBand));
+  },
+
+  /** P14：候选统一标题（只改展示，不动 a.modeLabel 数据层） */
+  candTitle(a, i) {
+    const ml = String((a && a.modeLabel) || '');
+    let title = '方案 ' + ((Number(i) || 0) + 1);
+    const cm = ml.match(/回仓集中（([^）·]+)(?:·[^）]*)?）/);
+    if (/回仓集中/.test(ml)) title = '回仓集中' + (cm ? '（' + cm[1] + '）' : '');
+    if (this.candHasTrimOOB(a)) title += '·飞边回退⚠';
+    return title;
+  },
+
   /** ⑤ 其他候选方案：表格 + 点击行弹出预览（不再塞在规格汇总里） */
   alts(res) {
     const list = res.alternatives || [];
     if (!list.length) return '<div class="hint">本次只有当前方案（或候选不足）。</div>';
     const TOP = 10;
-    const rows = list.slice(0, TOP).map((a, i) => ['<a href="#" data-alt="' + i + '">' + UI.esc(a.modeLabel) + '</a>',
+    const rows = list.slice(0, TOP).map((a, i) => ['<a href="#" data-alt="' + i + '">' + UI.esc(this.candTitle(a, i)) + '</a>',
       UI.fmt(a.totalOut, 1), UI.fmt(a.short, 1), UI.fmt(a.over, 1), String(a.K || '—'),
       a.S === undefined || a.S === null ? '—' : String(a.S),
       String(a.rolls), String(a.totalCuts)]);
@@ -8260,7 +8278,7 @@ const RENDER = {
   candList(res) {
     const list = res.alternatives || [];
     if (!list.length) return '<div class="hint">没有候选。</div>';
-    const rows = list.map((a, i) => ['<a href="#" data-alt="' + i + '">' + (i + 1) + '. ' + UI.esc(a.modeLabel) + '</a>',
+    const rows = list.map((a, i) => ['<a href="#" data-alt="' + i + '">' + UI.esc(this.candTitle(a, i)) + '</a>',
       UI.fmt(a.totalOut, 1), UI.fmt(a.short, 1), UI.fmt(a.over, 1), String(a.K || '—'),
       a.S === undefined || a.S === null ? '—' : String(a.S), String(a.rolls)]);
     return '<div class="hint">共 <b>' + list.length + '</b> 个候选，按评分从好到差；点任一行查看该方案明细。</div>'
@@ -8382,7 +8400,10 @@ const RENDER = {
     const h = UI.$('spDongHead');
     if (h) h.textContent = heads.spDongHead;
     const t = UI.$('spLayoutHead');
-    if (t) t.textContent = '② 排刀明细（' + res.modeLabel + '）';
+    if (t) {
+      const oob = (res.trimOutOfBandCount || 0) > 0 || (res.rolls || []).some((r) => !!(r && r.trimOutOfBand));
+      t.textContent = '② 排刀明细' + (oob ? '（飞边回退⚠）' : '');
+    }
   },
 };
 
@@ -9209,7 +9230,12 @@ const UI = {
         ev.preventDefault();
         const idx = Number(a.getAttribute('data-alt')) || 0;
         const cand = (this._lastRes.alternatives || [])[idx];
-        show('候选方案 ' + (idx + 1) + (cand ? '：' + cand.modeLabel : ''),
+        let title = '候选方案 ' + (idx + 1);
+        if (cand) {
+          const ct = RENDER.candTitle(cand, idx).replace(/·飞边回退⚠$/, '');
+          if (/^回仓集中/.test(ct)) title += '：' + ct;
+        }
+        show(title,
           '<div style="margin-bottom:8px"><a href="#" id="spCandBack">← 返回候选列表</a></div>'
           + RENDER.candDetail(this._lastRes, idx));
       }
