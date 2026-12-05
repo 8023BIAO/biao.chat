@@ -281,8 +281,8 @@ details.fold .fold-body{padding-top:10px}
   .param-actions .btn{width:100%}
 }
 
-.gh-link{display:inline-flex;align-items:center;justify-content:center;width:34px;height:34px;margin-left:auto;margin-right:6px;border-radius:8px;color:var(--text-2);text-decoration:none;transition:background .15s,color .15s}
-.gh-link:hover{background:var(--bg-2);color:var(--text)}
+.gh-link{display:inline-flex;align-items:center;justify-content:center;width:34px;height:34px;margin-left:auto;margin-right:6px;border-radius:8px;color:var(--color-text-2);text-decoration:none;transition:background .15s,color .15s}
+.gh-link:hover{background:var(--color-hover);color:var(--color-text)}
 </style>
 <style id="v2-plan-style">
 #pane-plan{
@@ -319,7 +319,7 @@ html[data-theme="dark"] #pane-plan{
 #pane-plan .input-field label{ display: block; font-size: 12px; color: var(--label-color); margin-bottom: 3px; }
 #pane-plan .input-field input[type="text"],#pane-plan .input-field input[type="number"],#pane-plan .input-field textarea,#pane-plan .input-field select{
   width: 100%; padding: 7px 9px; border: 1px solid var(--border-color); border-radius: 8px;
-  font-size: 14px; font-family: inherit; background: var(--bg-color); color: var(--text-color);
+  font-size: 16px; font-family: inherit; background: var(--bg-color); color: var(--text-color);
 }
 #pane-plan .input-field textarea{ resize: vertical; overflow: hidden; min-height: 34px; }
 #pane-plan .input-field input:focus,#pane-plan .input-field textarea:focus,#pane-plan .input-field select:focus{ outline: 2px solid rgba(13, 71, 161, .25); border-color: var(--primary-color); }
@@ -496,8 +496,9 @@ html[data-theme="dark"] #pane-plan .input-field input:focus,html[data-theme="dar
             </div>
             
             <div class="input-field">
-              <label for="spTimeLimit">最长计算时间 (秒)</label>
+              <label for="spTimeLimit">搜索强度档（秒档，越大越细）</label>
               <input type="number" id="spTimeLimit" min="2" max="120" step="1" value="10" placeholder="10">
+              <div class="hint">只控制搜索强度/候选数，不是实际耗时上限；实际耗时随单子大小变化。</div>
             </div>
             <div class="input-field">
               <label for="spOrderNo">订单号（下载文件名用）</label>
@@ -828,7 +829,7 @@ html[data-theme="dark"] #pane-plan .input-field input:focus,html[data-theme="dar
      JS ① 构建信息（构建脚本注入）
      ============================================================ -->
 <script>
-window.V3_BUILD = {"name":"排刀工具","version":"3.1.0","built":"2026-12-01","calcMd5":"782f3df6b79245bfd1b61195803d20d0","planMd5":"72ad972941a8e5b92d83c62e7076b6c6","planSize":397387};
+window.V3_BUILD = {"name":"排刀工具","version":"3.1.0","built":"2026-12-01","calcMd5":"782f3df6b79245bfd1b61195803d20d0","planMd5":"16558d4974e2fb4a9f9e54cddac4a766","planSize":398264,"planInlineSize":342154};
 </script>
 
 <!-- ============================================================
@@ -8399,11 +8400,34 @@ const EXPORT = {
   },
   _row(arr) { return arr.map((x) => this._q(x)).join(','); },
 
-  /** 刀序文本：规格×条数 ... （含搭规格） */
+  /** P13：本地时间文件名戳（不再用 toISOString 的 UTC） */
+  _fileStamp() {
+    const d = new Date();
+    const p = (n) => String(n).padStart(2, '0');
+    return d.getFullYear() + p(d.getMonth() + 1) + p(d.getDate())
+      + p(d.getHours()) + p(d.getMinutes()) + p(d.getSeconds());
+  },
+
+  /** P13：订单号非法字符过滤，避免下载文件名在 Windows/macOS 失败 */
+  _safeOrderNo(res) {
+    const raw = String((res && res.orderNo) || '分条排刀');
+    const s = raw.replace(/[\/\\:*?"<>|]/g, '_').replace(/[\x00-\x1f]/g, '').trim();
+    return s || '分条排刀';
+  },
+
+  _fileName(res, ext) {
+    return this._safeOrderNo(res) + '-' + this._fileStamp() + ext;
+  },
+
+  /** P13：把 seq 中整数规格的 `.0×` 统一去掉（如 73.0×7 → 73×7） */
+  _cleanSeq(txt) { return String(txt || '').replace(/(\d)\.0(?=×)/g, '$1'); },
+
+  /** 刀序文本：规格×条数 ... （含搭规格）；P13 整数规格统一不显示 .0（与明细同规则） */
   seqText(counts, addonCounts) {
+    const fmtSpec = (k) => { const n = Number(k); return Number.isInteger(n) ? String(n) : UI.fmt(n, 1); };
     const one = (m, prefix) => Object.keys(m || {}).filter((k) => (m[k] || 0) > 0)
-      .map((k) => UI.fmt(Number(k), 1) + '×' + m[k]).join(' + ');
-    return [one(counts), one(addonCounts)].filter(Boolean).join(' + ');
+      .map((k) => fmtSpec(k) + '×' + m[k]).join(' + ');
+    return this._cleanSeq([one(counts), one(addonCounts)].filter(Boolean).join(' + '));
   },
 
   buildCsv(res) {
@@ -8428,7 +8452,7 @@ const EXPORT = {
       r.segments.forEach((sg, si) => {
         const specW = sg.width - sg.trim;
         const piece = '第' + (ri + 1) + '件' + (r.segments.length > 1 ? '-第' + (si + 1) + '段' : '');
-        L.push(this._row([piece, r.Worig, r.M, UI.fmt(specW, 1), sg.seq || this.seqText(sg.counts, sg.addonCounts),
+        L.push(this._row([piece, r.Worig, r.M, UI.fmt(specW, 1), this._cleanSeq(sg.seq || this.seqText(sg.counts, sg.addonCounts)),
           UI.fmt(sg.width, 1), UI.fmt(sg.trim, 1), sg.cuts, Math.round((res.piesPerCut || 2) * (r.meterReturn ? (r.meterFraction || 1) : 1) * (Object.values(sg.counts || {}).reduce((a, v) => a + v, 0))), res.capUsed,
           '—', '—', '—', '—']));
       });
@@ -8512,7 +8536,7 @@ const EXPORT = {
   /** 下载 CSV（file:// 也可用，Blob + a.click） */
   download(res) {
     const csv = '\ufeff' + this.buildCsv(res); // BOM：Excel 打开中文不乱码
-    const name = (res.orderNo || '分条排刀') + '-' + new Date().toISOString().slice(0, 19).replace(/[:T]/g, '') + '.csv';
+    const name = this._fileName(res, '.csv');
     try {
       const blob = new Blob([csv], { type: 'text/csv;charset=utf-8' });
       const url = URL.createObjectURL(blob);
@@ -8707,7 +8731,7 @@ const XLSX = {
       r.segments.forEach((sg, si) => {
         const piece = '第' + (ri + 1) + '件' + (r.segments.length > 1 ? '-第' + (si + 1) + '段' : '');
         detail.push([piece, r.Worig, Number(UI.fmt(r.M, 1)), Number(UI.fmt(sg.width - sg.trim, 1)),
-          sg.seq || EXPORT.seqText(sg.counts, sg.addonCounts), Number(UI.fmt(sg.width, 1)),
+          EXPORT._cleanSeq(sg.seq || EXPORT.seqText(sg.counts, sg.addonCounts)), Number(UI.fmt(sg.width, 1)),
           Number(UI.fmt(sg.trim, 1)), sg.cuts, Math.round((res.piesPerCut || 2) * (r.meterReturn ? (r.meterFraction || 1) : 1) * (Object.values(sg.counts || {}).reduce((a, v) => a + v, 0))), res.capUsed,
           '—', '—', '—', '—']);
       });
@@ -8859,7 +8883,7 @@ const XLSX = {
 
   downloadXls(res) {
     const xml = this.buildXls(res);
-    const name = (res.orderNo || '分条排刀') + '-' + new Date().toISOString().slice(0, 19).replace(/[:T]/g, '') + '.xls';
+    const name = EXPORT._fileName(res, '.xls');
     try {
       const blob = new Blob(['\ufeff' + xml], { type: 'application/vnd.ms-excel;charset=utf-8' });
       const url = URL.createObjectURL(blob);
@@ -8873,7 +8897,7 @@ const XLSX = {
 
   download(res) {
     const bytes = this.build(res);
-    const name = (res.orderNo || '分条排刀') + '-' + new Date().toISOString().slice(0, 19).replace(/[:T]/g, '') + '.xlsx';
+    const name = EXPORT._fileName(res, '.xlsx');
     try {
       const blob = new Blob([bytes], { type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet' });
       const url = URL.createObjectURL(blob);
