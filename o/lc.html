@@ -359,7 +359,7 @@ html[data-theme="dark"] #pane-plan{
 #pane-plan .modal-box{ background: var(--module-bg, #fff); color: var(--text-color, #222); border-radius: 12px; max-width: 92vw; max-height: 82vh; width: 860px; display: flex; flex-direction: column; overflow: hidden; }
 #pane-plan .modal-head{ display: flex; align-items: center; justify-content: space-between; gap: 10px; padding: 10px 14px; border-bottom: 1px solid var(--border-color, #ddd); }
 #pane-plan .modal-head .sub-btn{ flex: 0 0 auto; padding: 4px 10px; }
-#pane-plan .modal-body{ padding: 10px 14px; overflow: auto; overscroll-behavior: contain; -webkit-overflow-scrolling: touch; touch-action: pan-y; }
+#pane-plan .modal-body{ padding: 10px 14px; overflow: auto; overscroll-behavior: contain; -webkit-overflow-scrolling: touch; touch-action: pan-x pan-y; }
 #pane-plan tr.alt-row{ cursor: pointer; }
 #pane-plan tr.alt-row:hover{ background: rgba(64,120,255,.08); }
 #pane-plan .check-list{ list-style: none; margin: 0; padding: 0; font-size: 13px; }
@@ -836,7 +836,7 @@ html[data-theme="dark"] #pane-plan .input-field input:focus,html[data-theme="dar
      JS ① 构建信息（构建脚本注入）
      ============================================================ -->
 <script>
-window.V3_BUILD = {"name":"排刀工具","version":"3.1.0","built":"2026-12-01","calcMd5":"782f3df6b79245bfd1b61195803d20d0","planMd5":"111e72182ea4bc87255437a1b84a9f5f","planSize":405385,"planInlineSize":348832};
+window.V3_BUILD = {"name":"排刀工具","version":"3.1.0","built":"2026-12-01","calcMd5":"782f3df6b79245bfd1b61195803d20d0","planMd5":"57f3fb43e8dd3a87bb9ac318f5ff1e97","planSize":410789,"planInlineSize":353725};
 </script>
 
 <!-- ============================================================
@@ -6147,6 +6147,71 @@ const PLAN = {
     return best;
   },
 
+  /**
+   * P16：同型米数回仓批次搜索（N−1 个整切 + 最后 1 个米数半卷）。
+   * 束搜索按「前 N−1 件整切产出贴近订单×(N−1)/N」保留状态，最后枚举米数候选，
+   * 用最终 _picksScore/_cmpScore 选优；只增候选，不改评分。
+   */
+  _meterBatchPick(inp, optsPerRoll) {
+    const N = (optsPerRoll || []).length;
+    if (N < 2 || N > 20) return null;
+    for (let i = 1; i < N; i++) {
+      if (Math.abs(inp.Ws[i] - inp.Ws[0]) > 1e-9 || Math.abs(inp.Ms[i] - inp.Ms[0]) > 1e-9) return null;
+    }
+    const opts = optsPerRoll[0] || [];
+    const trimHi = Number((inp.trimPolicy && inp.trimPolicy.hi) || 11);
+    const trimOk = (o) => !o.trimOutOfBand && ((inp.trimMode === 'seg')
+      ? (o.segments || []).every((sg) => (sg.trim || 0) <= trimHi + 1e-6)
+      : (o.trim || 0) <= trimHi + 1e-6);
+    const fulls = opts.filter((o) => o && !o.skip && !o.meterReturn && !o.halfAxis && !((o.returnW || 0) > 0) && trimOk(o));
+    const meters = opts.filter((o) => o && !o.skip && o.meterReturn && trimOk(o));
+    if (!fulls.length || !meters.length) return null;
+    const specs = inp.specs || [];
+    const target = inp.orders.map((v) => (Number(v) || 0) * ((N - 1) / N));
+    const dist = (out, f) => {
+      let d = 0;
+      for (let i = 0; i < specs.length; i++) d += Math.abs((out[specs[i]] || 0) - target[i] * f);
+      return d;
+    };
+    const steps = N - 1;
+    let states = [{ picks: [], out: {}, cnt: {} }];
+    for (let k = 0; k < steps; k++) {
+      const next = [];
+      for (const st of states) {
+        for (const o of fulls) {
+          const out = Object.assign({}, st.out);
+          for (const sp in (o.out || {})) out[sp] = (out[sp] || 0) + o.out[sp];
+          const cnt = Object.assign({}, st.cnt);
+          for (const sp in (o.counts || {})) cnt[sp] = (cnt[sp] || 0) + o.counts[sp];
+          next.push({ picks: st.picks.concat([o]), out, cnt, d: dist(out, (k + 1) / steps) });
+        }
+      }
+      next.sort((a, b) => a.d - b.d);
+      const seen = Object.create(null), keep = [];
+      for (const x of next) {
+        const key = specs.map((sp) => Math.round((x.out[sp] || 0))).join(',');
+        if (seen[key]) continue;
+        seen[key] = 1; keep.push(x);
+        if (keep.length >= 600) break;
+      }
+      states = keep;
+      if (!states.length) return null;
+    }
+    let mwMax = 0;
+    for (let i = 0; i < N; i++) mwMax = Math.max(mwMax, inp.Ms[i] / inp.Ws[i]);
+    let best = null, bestSc = null;
+    for (const st of states) {
+      for (const m of meters) {
+        const picks = st.picks.concat([m]);
+        if (picks.length !== N) continue;
+        let sc = null;
+        try { sc = this._picksScore(picks, inp, mwMax); } catch (e) { continue; }
+        if (!bestSc || this._cmpScore(sc, bestSc) < 0) { bestSc = sc; best = picks; }
+      }
+    }
+    return best;
+  },
+
   /** 多卷束搜索：逐卷选候选，保留最优 BEAM 个累计状态（确定性、无时间断点） */
   _beamPick(inp, optsPerRoll) {
     // 搜索预算随"最长计算时间"放大（输入决定、无墙钟 → 仍确定性）：10s=96，30s≈288
@@ -7766,6 +7831,18 @@ const PLAN = {
             detail: this._candDetail(ar), res: ar });
         }
       } catch (e3) { /* P10 集中 alternative 失败不影响族最优 */ }
+      // P16：双回仓族最终再试「N−1 整切 + 最后 1 米数半卷」；集中/局部搜索可能用宽度回仓覆盖了米数族解。
+      try {
+        const mb = this._meterBatchPick(allInp, optsAll);
+        if (mb && mb.length === allInp.Ws.length) {
+          const mbRes = this._buildRes(allInp, mb, this._modeLabel(mb, allInp.Ws.length));
+          if (this._cmpScore(this._resScore(mbRes, allInp), this._resScore(best, allInp)) < 0) {
+            mbRes.alternatives = best.alternatives;
+            mbRes.familyLabel = best.familyLabel;
+            best = mbRes;
+          }
+        }
+      } catch (e4) { /* 米数批次 alternative 失败不影响族最优 */ }
     } catch (e) { /* 回仓集中失败保持族最优 */ }
     // 实际没有回仓时，不显示"混合回仓/仅米数回仓"这类误导标签
     // 族标签按“实际结果里真正用到的回仓方式”标注，避免纯宽度回仓却显示“混合”
@@ -8053,6 +8130,19 @@ const PLAN = {
         picks = lsMain.picks;
         this._lastLocalSearch = lsMain.moves;
       }
+      // P16：米数回仓批次（N−1 整切 + 最后 1 米数半卷）必须在集中/局部搜索之后，
+      // 否则会被后续"全切更优"的候选覆盖；与最终 picks 按同口径比较后采用。
+      try {
+        const mb = this._meterBatchPick(inp, optsPerRoll);
+        if (mb && mb.length === N) {
+          let mwB = 0;
+          for (let i = 0; i < N; i++) mwB = Math.max(mwB, inp.Ms[i] / inp.Ws[i]);
+          const outOf = (ps) => { const o = {}; for (const r of ps) for (const k in (r && r.out) || {}) o[k] = (o[k] || 0) + r.out[k]; return o; };
+          const cntOf = (ps) => { const c = {}; for (const r of ps) for (const k in (r && r.counts) || {}) c[k] = (c[k] || 0) + r.counts[k]; return c; };
+          if (this._cmpScore(this._scoreParts(outOf(mb), inp, mwB, cntOf(mb), mb),
+            this._scoreParts(outOf(picks), inp, mwB, cntOf(picks), picks)) < 0) picks = mb;
+        }
+      } catch (e) { /* 米数批次失败不影响主解 */ }
       const modeLabel = this._modeLabel(picks, N);
       const res = this._buildRes(inp, picks, modeLabel, { final: true });
       res.localSearchMoves = this._lastLocalSearch || [];
@@ -8255,10 +8345,11 @@ const RENDER = {
     return (r.rolls || []).some((x) => !!(x && x.trimOutOfBand));
   },
 
-  /** P14：候选统一标题（只改展示，不动 a.modeLabel 数据层） */
-  candTitle(a, i) {
+  /** P14/P16：候选统一标题（只改展示，不动 a.modeLabel 数据层）
+   *  ord：普通候选编号（首个 alternative=2；集中档不占普通编号）；缺省按 i+2。 */
+  candTitle(a, i, ord) {
     const ml = String((a && a.modeLabel) || '');
-    let title = '方案 ' + ((Number(i) || 0) + 1);
+    let title = '方案 ' + (Number.isFinite(Number(ord)) ? Number(ord) : (Number(i) || 0) + 2);
     const cm = ml.match(/回仓集中（([^）·]+)(?:·[^）]*)?）/);
     if (/回仓集中/.test(ml)) title = '回仓集中' + (cm ? '（' + cm[1] + '）' : '');
     if (this.candHasTrimOOB(a)) title += '·飞边回退⚠';
@@ -8270,10 +8361,15 @@ const RENDER = {
     const list = res.alternatives || [];
     if (!list.length) return '<div class="hint">本次只有当前方案（或候选不足）。</div>';
     const TOP = 10;
-    const rows = list.slice(0, TOP).map((a, i) => ['<a href="#" data-alt="' + i + '">' + UI.esc(this.candTitle(a, i)) + '</a>',
+    let _ord = 2;
+    const rows = list.slice(0, TOP).map((a, i) => {
+      const title = this.candTitle(a, i, _ord);
+      if (!/回仓集中/.test(String(a.modeLabel || ''))) _ord++;
+      return ['<a href="#" data-alt="' + i + '">' + UI.esc(title) + '</a>',
       UI.fmt(a.totalOut, 1), UI.fmt(a.short, 1), UI.fmt(a.over, 1), String(a.K || '—'),
       a.S === undefined || a.S === null ? '—' : String(a.S),
-      String(a.rolls), String(a.totalCuts)]);
+      String(a.rolls), String(a.totalCuts)];
+    });
     let html = this._table(['方案（点开预览）', '产出kg', '毛少交kg', '超交kg', '刀序K', '调刀S', '件数', '条数'], rows);
     html += '<div class="hint">共 <b>' + list.length + '</b> 个候选（按评分从好到差），当前显示前 '
       + Math.min(TOP, list.length) + ' 个；点击方案名查看明细。'
@@ -8285,9 +8381,14 @@ const RENDER = {
   candList(res) {
     const list = res.alternatives || [];
     if (!list.length) return '<div class="hint">没有候选。</div>';
-    const rows = list.map((a, i) => ['<a href="#" data-alt="' + i + '">' + UI.esc(this.candTitle(a, i)) + '</a>',
-      UI.fmt(a.totalOut, 1), UI.fmt(a.short, 1), UI.fmt(a.over, 1), String(a.K || '—'),
-      a.S === undefined || a.S === null ? '—' : String(a.S), String(a.rolls)]);
+    let _ord = 2;
+    const rows = list.map((a, i) => {
+      const title = this.candTitle(a, i, _ord);
+      if (!/回仓集中/.test(String(a.modeLabel || ''))) _ord++;
+      return ['<a href="#" data-alt="' + i + '">' + UI.esc(title) + '</a>',
+        UI.fmt(a.totalOut, 1), UI.fmt(a.short, 1), UI.fmt(a.over, 1), String(a.K || '—'),
+        a.S === undefined || a.S === null ? '—' : String(a.S), String(a.rolls)];
+    });
     return '<div class="hint">共 <b>' + list.length + '</b> 个候选，按评分从好到差；点任一行查看该方案明细。</div>'
       + this._table(['方案', '产出kg', '毛少交kg', '超交kg', '刀序K', '调刀S', '件数'], rows);
   },
@@ -9374,8 +9475,18 @@ const UI = {
         const cand = (this._lastRes.alternatives || [])[idx];
         let title = '候选方案 ' + (idx + 1);
         if (cand) {
-          const ct = RENDER.candTitle(cand, idx).replace(/·飞边回退⚠$/, '');
-          if (/^回仓集中/.test(ct)) title += '：' + ct;
+          const alts = this._lastRes.alternatives || [];
+          const conc = /回仓集中/.test(String(cand.modeLabel || ''));
+          if (conc) {
+            // P16：集中档标题用集中档 label，不占普通编号
+            title = RENDER.candTitle(cand, idx).replace(/·飞边回退⚠$/, '');
+          } else {
+            let ord = 2;
+            for (let j = 0; j < idx; j++) {
+              if (!/回仓集中/.test(String((alts[j] || {}).modeLabel || ''))) ord++;
+            }
+            title = '候选方案 ' + ord;
+          }
         }
         show(title,
           '<div style="margin-bottom:8px"><a href="#" id="spCandBack">← 返回候选列表</a></div>'
