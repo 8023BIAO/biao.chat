@@ -836,7 +836,7 @@ html[data-theme="dark"] #pane-plan .input-field input:focus,html[data-theme="dar
      JS ① 构建信息（构建脚本注入）
      ============================================================ -->
 <script>
-window.V3_BUILD = {"name":"排刀工具","version":"3.1.0","built":"2026-12-01","calcMd5":"782f3df6b79245bfd1b61195803d20d0","planMd5":"cb40825bdf4df64452b4fa1aa3947f82","planSize":411775,"planInlineSize":354591};
+window.V3_BUILD = {"name":"排刀工具","version":"3.1.0","built":"2026-12-01","calcMd5":"782f3df6b79245bfd1b61195803d20d0","planMd5":"ceb0cf20e0ed2d8d039b0b1d154e1dec","planSize":418654,"planInlineSize":360493};
 </script>
 
 <!-- ============================================================
@@ -5680,6 +5680,120 @@ const PLAN = {
     return changedAny;
   },
 
+  /**
+   * P19a 整卷合并（小补丁）：含搭规格的多段件，如果整卷也能排下
+   * （宽 ≤ 现场分段最大宽、条数 ≤ 上限），且合并后总条数/搭规格/飞边/回仓完全不变，
+   * 就把多段并回一段。只改分段表示，不改交付；采用前用全局时间分校验不劣化。
+   *
+   * 范围：只处理「含搭规格」的纯宽度分段件——当前 857/600 这类分段是
+   * 「每段搭规格上限 2 条」逼出来的，整卷本来排得下；无搭规格的分段
+   * （订单配比/14+7 均衡等）保持原样，避免动到其它单的既有形态。
+   * 跳过：宽度/米数/混合/半轴回仓件。
+   * @returns {Array} 新 rolls 数组；未合并时返回原数组
+   */
+  _mergeWholeRolls(rolls, inp) {
+    const list = Array.isArray(rolls) ? rolls : [];
+    const maxW = Math.max(1, Number(inp && inp.maxStripW) || 1600);
+    const cap = Math.max(1, Math.round(Number(inp && inp.capOverride) || 22));
+    const fmtSeq = (cm, am) => {
+      const parts = [];
+      for (const k of Object.keys(cm || {}).map(Number).filter((x) => x > 0).sort((a, b) => a - b)) {
+        if (cm[k]) parts.push(UI.fmt(k, Number.isInteger(k) ? 0 : 1) + '×' + cm[k]);
+      }
+      for (const k of Object.keys(am || {}).map(Number).filter((x) => x > 0).sort((a, b) => a - b)) {
+        if (am[k]) parts.push(UI.fmt(k, Number.isInteger(k) ? 0 : 1) + '×' + am[k]);
+      }
+      return parts.join(' + ');
+    };
+    const merged = [];
+    let changed = false;
+    for (const r of list) {
+      if (!r || r.skip || !r.segments || r.segments.length < 2
+        || r.returnW > 0 || r.returnKg > 0 || r.meterReturn || r.mixedReturn || r.halfAxis
+        || !Object.keys(r.addonCounts || {}).some((k) => (r.addonCounts[k] || 0) > 0)) {
+        merged.push(r);
+        continue;
+      }
+      const counts = {}, addonCounts = {};
+      let cuts = 0, nCuts = 0, trim = 0;
+      for (const sg of r.segments) {
+        for (const k in (sg.counts || {})) {
+          counts[k] = (counts[k] || 0) + (sg.counts[k] || 0);
+          nCuts += sg.counts[k] || 0;
+        }
+        for (const k in (sg.addonCounts || {})) {
+          addonCounts[k] = (addonCounts[k] || 0) + (sg.addonCounts[k] || 0);
+          nCuts += sg.addonCounts[k] || 0;
+        }
+        cuts += Number(sg.cuts) || 0;
+        trim += Number(sg.trim) || 0;
+      }
+      trim = Math.round(trim * 1000) / 1000;
+      // 「每段」飞边口径下，合并后的整卷也必须落在每段带内；否则两段各自合规
+      // 会被拼成整卷超界（随后吃 seg 口径的 100000 硬罚）。不合并，保留原分段。
+      if (inp && inp.trimMode === 'seg') {
+        const pol = inp.trimPolicy || {};
+        const segLo = (pol.kind === 'zero') ? 0 : Math.max(0, Number(pol.lo) || 0);
+        const segHi = (pol.kind === 'zero') ? 0 : Math.max(segLo, Number(pol.hi) || 0);
+        if (trim < segLo - 1e-6 || trim > segHi + 1e-6) { merged.push(r); continue; }
+      }
+      const width = Math.round((Number(r.Worig) - (Number(r.returnW) || 0)) * 1000) / 1000;
+      if (!(width > 0) || width > maxW + 1e-6 || cuts > cap + 1e-9
+        || cuts !== nCuts || trim < -1e-6) {
+        merged.push(r);
+        continue;
+      }
+      let ownW = 0, addonW = 0;
+      for (const k in counts) ownW += Number(k) * counts[k];
+      for (const k in addonCounts) addonW += Number(k) * addonCounts[k];
+      const usedW = ownW + addonW;
+      if (Math.abs(width - trim - usedW) > 0.02) {
+        merged.push(r);
+        continue;
+      }
+      const p = {
+        counts, addonCounts, cuts, trim,
+        usedW: Math.round(usedW * 1000) / 1000,
+        ownW: Math.round(ownW * 1000) / 1000,
+        seq: fmtSeq(counts, addonCounts),
+      };
+      const o = ROLL._mk(Number(r.Worig), Number(r.M), 'whole', [{ width, p }], {});
+      o.trimOutOfBand = !!r.trimOutOfBand;
+      o.fallback = !!r.fallback;
+      o.wide = !!r.wide;
+      o.unbalanced = false;
+      o.rootSplit = false;
+      o.rootPrefix = false;
+      o.rootMono = false;
+      o.segSpread = 0;
+      o.k = 1;
+      merged.push(o);
+      changed = true;
+    }
+    if (!changed) return list;
+    const tOf = (rs) => {
+      const cfg = SCORE.cfgOf(inp);
+      const orderSpec = Object.create(null);
+      for (const sp of (inp.specs || [])) orderSpec[sp] = 1;
+      let eff = 0;
+      for (const r of rs) {
+        if (!r || r.skip) continue;
+        const F = (r.meterReturn || r.mixedReturn) ? (Number(r.meterFraction) || 1) : 1;
+        let e = 0;
+        for (const sg of (r.segments || [])) {
+          for (const k in (sg.counts || {})) {
+            if ((sg.counts[k] || 0) > 0 && orderSpec[k]) { e++; break; }
+          }
+        }
+        eff += e * F;
+      }
+      const S = Math.max(0, this._minSetups(rs) - 1);
+      return cfg.seg * eff + cfg.knife * S;
+    };
+    const tOld = tOf(list), tNew = tOf(merged);
+    return tNew <= tOld + 1e-9 ? merged : list;
+  },
+
   /** P11：候选预览深拷贝，供 P7 半拆分规则只改预览对象、不污染候选池 */
   _cloneRollForDisplay(r) {
     if (!r) return r;
@@ -5713,6 +5827,19 @@ const PLAN = {
       // 两维度评分 推荐生产顺序：按 _minSetups 的前缀链顺序重排「件序 + 段序」
       // （长刀序→短刀序，后段是前段前缀 = 一边固定、从另一侧减刀），明细/CSV/XLSX 都按此顺序输出。
       rolls = this._orderRollsByChain(rolls);
+    }
+    // P19a：含搭规格的多段件，整卷排得下就并回一段（同交付、少段、时间分更低）。
+    // 只改最终展示/结果模型，不参与候选搜索；未合并时 _mergeWholeRolls 原样返回。
+    if (opt && opt.final && opt.mergeWhole) {
+      const segBefore = rolls.reduce((a, r) => a + ((r && r.segments) ? r.segments.length : 0), 0);
+      rolls = this._mergeWholeRolls(rolls, inp);
+      const segAfter = rolls.reduce((a, r) => a + ((r && r.segments) ? r.segments.length : 0), 0);
+      rolls = this._orderRollsByChain(rolls);
+      // 候选的「回仓集中（…）/混合回仓/仅规格回仓」是业务自定义 label，
+      // 由 _buildRes 的 preserveLabel 保护；只有主结果且真的少了一段才重算。
+      if (segAfter < segBefore && !(opt && opt.preserveLabel)) {
+        modeLabel = this._modeLabel(rolls, allPicks.length);
+      }
     }
     const specs = inp.specs.slice();
     const orders = inp.orders.slice();
@@ -5802,7 +5929,9 @@ const PLAN = {
     // 两维度评分 两维度评分：写进结果（与主搜索同一口径），供页面/自检/导出展示
     // 口径规格 v2 §2：时间分含「−200×未开卷数」→ 评分传入完整 picks（含 skip），
     // 否则未开卷惩罚在最终结果里丢失（升数/飞边/产出仍只按已用件记账）
-    const scorePartsRes = this._scoreParts(out, inp, mwMax, tot, allPicks);
+    // P19a：评分必须用「合并后的 rolls」，否则界面已显示整卷、时间分仍按旧分段算。
+    // 保留 skip 件以维持「−200×未开卷」口径；w/t 与件序无关，回仓 tie-break 才用件序。
+    const scorePartsRes = this._scoreParts(out, inp, mwMax, tot, (skipped || []).concat(rolls));
 
     // 目标条数（按一条实重反推）
     const targets = {};
@@ -7343,19 +7472,26 @@ const PLAN = {
       seriousShort += m.seriousShortKg;
       if (Math.abs(m.diff) > 0.5) lines.push(sp + 'mm：' + (m.diff > 0 ? '+' : '') + UI.fmt(m.diff, 1) + 'kg');
     }
-    const netDiff = totalOrder - res.totalOut;
+    // 订单口径：totalOut 含搭规格，不能拿来判"超交/净差"；订单规格产出用 totalOrderOut。
+    const orderOut = (res.totalOrderOut !== undefined && res.totalOrderOut !== null)
+      ? res.totalOrderOut : res.totalOut;
+    const netDiff = totalOrder - orderOut;
+    const netTotal = totalOrder - res.totalOut;
     const paperShort = (res.paperTotalKg || res.paperAllKg) < totalOrder - 0.5;
     if (lines.length) {
-      if (netDiff > 0.5 && paperShort && netDiff > Math.max(100, totalOrder * 0.10)) {
+      if (netTotal > 0.5 && paperShort && netTotal > Math.max(100, totalOrder * 0.10)) {
         // 真·纸不够（与旧版同阈值：缺口 > max(100kg, 10%订单) 才算硬失败）
         mk(false, '纸不够：订单 ' + UI.fmt(totalOrder, 1) + 'kg，母卷约可切 ' + UI.fmt(res.totalOut, 1)
-          + 'kg（差 ' + UI.fmt(netDiff, 1) + 'kg）\n各规格差：' + lines.join('，'), false);
+          + 'kg（差 ' + UI.fmt(netTotal, 1) + 'kg）\n各规格差：' + lines.join('，'), false);
       } else if (netDiff > 0.5 && seriousShort > 0.05) {
         // 母卷够却少交
         // A4：括号只在现场勾选了回仓时才出现；未勾选时明确写"未启用回仓"
         const retOn = !!(inp.returnWidthOn || inp.returnMeterOn);
-        mk(true, '净差 ' + UI.fmt(netDiff, 1) + 'kg（订单 ' + UI.fmt(totalOrder, 1) + 'kg，母卷 '
-          + UI.fmt(res.paperAllKg, 1) + 'kg，本方案产出 ' + UI.fmt(res.totalOut, 1) + 'kg）；母卷够，属'
+        const addonTxt = (res.totalAddonOut || 0) > 0.05
+          ? '，搭规格 ' + UI.fmt(res.totalAddonOut, 1) + 'kg 不计入订单' : '';
+        mk(true, '净差 ' + UI.fmt(netDiff, 1) + 'kg（订单 ' + UI.fmt(totalOrder, 1)
+          + 'kg，订单规格产出 ' + UI.fmt(orderOut, 1) + 'kg' + addonTxt + '，母卷 '
+          + UI.fmt(res.paperAllKg, 1) + 'kg）；母卷够，属'
           + (retOn ? '回仓/刀序分配未补足（自动回仓已开启）' : '刀序/条数分配未补足（未启用回仓）')
           + '；各规格差：' + lines.join('，'), true);
       } else {
@@ -8144,7 +8280,7 @@ const PLAN = {
         }
       } catch (e) { /* 米数批次失败不影响主解 */ }
       const modeLabel = this._modeLabel(picks, N);
-      const res = this._buildRes(inp, picks, modeLabel, { final: true });
+    const res = this._buildRes(inp, picks, modeLabel, { final: true, mergeWhole: true });
       res.localSearchMoves = this._lastLocalSearch || [];
       res.localSearchCount = res.localSearchMoves.length;
       try {
@@ -8208,7 +8344,8 @@ const PLAN = {
           return { picks: row.picks, short: Math.round(short * 10) / 10, over: Math.round(over * 10) / 10, _label: row._label || null };
         });
         res.alternatives = alts.map((a) => {
-          const ar = this._buildRes(inp, a.picks, a._label || this._modeLabel(a.picks, N), { final: true, clone: true });
+          const ar = this._buildRes(inp, a.picks, a._label || this._modeLabel(a.picks, N),
+            { final: true, clone: true, preserveLabel: !!a._label, mergeWhole: true });
           return { modeLabel: ar.modeLabel, totalOut: ar.totalOut, short: a.short, over: a.over,
             K: ar.K, S: ar.S, rolls: ar.rolls.length, totalCuts: ar.totalCuts,
             detail: this._candDetail(ar), res: ar,
@@ -8741,8 +8878,10 @@ const EXPORT = {
       r.segments.forEach((sg, si) => {
         const specW = sg.width - sg.trim;
         const piece = '第' + (ri + 1) + '件' + (r.segments.length > 1 ? '-第' + (si + 1) + '段' : '');
+        const segCuts = Object.values(sg.counts || {}).reduce((a, v) => a + v, 0)
+          + Object.values(sg.addonCounts || {}).reduce((a, v) => a + v, 0);
         L.push(this._row([piece, r.Worig, r.M, UI.fmt(specW, 1), this._cleanSeq(sg.seq || this.seqText(sg.counts, sg.addonCounts)),
-          UI.fmt(sg.width, 1), UI.fmt(sg.trim, 1), sg.cuts, Math.round((res.piesPerCut || 2) * (r.meterReturn ? (r.meterFraction || 1) : 1) * (Object.values(sg.counts || {}).reduce((a, v) => a + v, 0))), res.capUsed,
+          UI.fmt(sg.width, 1), UI.fmt(sg.trim, 1), sg.cuts, Math.round((res.piesPerCut || 2) * (r.meterReturn ? (r.meterFraction || 1) : 1) * segCuts), res.capUsed,
           '—', '—', '—', '—']));
       });
     });
@@ -9019,9 +9158,11 @@ const XLSX = {
         r.meterReturn ? Number(UI.fmt((r.meterFraction || 0) * 100, 1)) : 100, Number(UI.fmt(r.returnKg || 0, 1))]);
       r.segments.forEach((sg, si) => {
         const piece = '第' + (ri + 1) + '件' + (r.segments.length > 1 ? '-第' + (si + 1) + '段' : '');
+        const segCuts = Object.values(sg.counts || {}).reduce((a, v) => a + v, 0)
+          + Object.values(sg.addonCounts || {}).reduce((a, v) => a + v, 0);
         detail.push([piece, r.Worig, Number(UI.fmt(r.M, 1)), Number(UI.fmt(sg.width - sg.trim, 1)),
           EXPORT._cleanSeq(sg.seq || EXPORT.seqText(sg.counts, sg.addonCounts)), Number(UI.fmt(sg.width, 1)),
-          Number(UI.fmt(sg.trim, 1)), sg.cuts, Math.round((res.piesPerCut || 2) * (r.meterReturn ? (r.meterFraction || 1) : 1) * (Object.values(sg.counts || {}).reduce((a, v) => a + v, 0))), res.capUsed,
+          Number(UI.fmt(sg.trim, 1)), sg.cuts, Math.round((res.piesPerCut || 2) * (r.meterReturn ? (r.meterFraction || 1) : 1) * segCuts), res.capUsed,
           '—', '—', '—', '—']);
       });
     });
