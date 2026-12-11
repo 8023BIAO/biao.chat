@@ -836,7 +836,7 @@ html[data-theme="dark"] #pane-plan .input-field input:focus,html[data-theme="dar
      JS ① 构建信息（构建脚本注入）
      ============================================================ -->
 <script>
-window.V3_BUILD = {"name":"排刀工具","version":"3.1.0","built":"2026-12-01","calcMd5":"782f3df6b79245bfd1b61195803d20d0","planMd5":"ceb0cf20e0ed2d8d039b0b1d154e1dec","planSize":418654,"planInlineSize":360493};
+window.V3_BUILD = {"name":"排刀工具","version":"3.1.0","built":"2026-12-01","calcMd5":"782f3df6b79245bfd1b61195803d20d0","planMd5":"db747c162711e789a0d8c290aeeb2bc0","planSize":419342,"planInlineSize":360975};
 </script>
 
 <!-- ============================================================
@@ -6026,6 +6026,14 @@ const PLAN = {
       res.S = Math.max(0, this._minSetups(rolls) - 1);
     }
     res.checks = this.buildChecks(res, inp);
+    // 保留“按母卷输入顺序”的 picks（含 skip），供族比较/集中回仓/逐卷改进按 i 索引；
+    // 不能用 res.rolls：它已按刀序链重排，i 不再对应 inp.Ws[i]。
+    // 非枚举，避免进 JSON/导出/结果哈希。
+    try {
+      Object.defineProperty(res, '_picks', {
+        value: allPicks, enumerable: false, configurable: true, writable: true,
+      });
+    } catch (e) { res._picks = allPicks; }
     return res;
   },
 
@@ -7903,13 +7911,16 @@ const PLAN = {
       let mwAll = 0;
       for (let i = 0; i < allInp.Ws.length; i++) mwAll = Math.max(mwAll, allInp.Ms[i] / allInp.Ws[i]);
       allInp._mwCache = mwAll;
-      const candPlans = [best.rolls];
-      const cf = this._concentrateFrom(best.rolls, optsAll, allInp, mwAll);
+      // 必须用 _picks（输入顺序），不能用 best.rolls（展示顺序/已重排）；
+      // 否则 optsAll[i] / Ws[i] 会错位，重则同一卷被用两次。
+      const basePicks = best._picks || best.rolls;
+      const candPlans = [basePicks];
+      const cf = this._concentrateFrom(basePicks, optsAll, allInp, mwAll);
       if (cf) candPlans.push(cf);
       const cp = this._concentratedPlans(allInp, optsAll, mwAll);
       if (cp) candPlans.push(cp);
       const picked = this._pickConcentratedPlan(candPlans, allInp);
-      if (picked && picked !== best.rolls) {
+      if (picked && picked !== basePicks) {
         const newRes = this._buildRes(allInp, picked, this._modeLabel(picked, allInp.Ws.length));
         newRes.familyLabel = best.familyLabel;
         // 保留族比较里的候选方案（展示用），主结果换成集中档
@@ -7933,7 +7944,7 @@ const PLAN = {
       }
       // —— 搜索退化修复：族最优做逐卷候选坐标下降（含少开卷），只接受评分严格变好 ——
       try {
-        const pk = (best.rolls || []).slice();
+        const pk = (best._picks || best.rolls || []).slice();
         while (pk.length < allInp.Ws.length) {
           pk.push({ skip: true, out: {}, counts: {}, segments: [], cuts: 0, trim: 0, trimKg: 0,
             returnW: 0, returnKg: 0, k: 0, Worig: 0, W: 0, M: 0, MW: 0 });
